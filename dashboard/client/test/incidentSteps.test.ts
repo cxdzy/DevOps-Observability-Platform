@@ -2,7 +2,7 @@
 // Run with: node --test test/incidentSteps.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { defaultChartSignal, displaySteps, durationCards, fittedRange, incidentFacts, incidentTitle, limitOnScale, markAlign, markHeights, memoryLimitMib, rollbackReason, signalSeries, verticalMarkLines } from '../src/lib/incident.ts'
+import { defaultChartSignal, displaySteps, durationCards, fittedRange, incidentFacts, incidentTitle, limitOnScale, markAlign, markHeights, memoryLimitMib, NOT_RECORDED, rollbackReason, signalSeries, verticalMarkLines } from '../src/lib/incident.ts'
 
 const MIN = 60000
 const T0 = Date.UTC(2026, 11, 8, 14, 0, 0)
@@ -200,12 +200,23 @@ test('warm-ups pair with actions in time order, first unused warm-up within 5 mi
   const a1 = act(0, 'Approved')
   const a2 = act(240, 'Approved')
   const rows = displaySteps([opened, a1, w(180), a2, w(270)], base)
-  assert.deepEqual(rows.map(r => r.title), ['Incident opened', 'Asked on Telegram', 'Approved', 'Warm-up', 'Approved', 'Warm-up'])
+  assert.deepEqual(rows.map(r => r.title), ['Incident opened', 'Asked on Telegram', 'Approved', 'Warm-up', 'Asked on Telegram', 'Approved', 'Warm-up'])
   assert.deepEqual(rows.filter(r => r.kind === 'warmup').map(r => r.time), [T0 + 180000, T0 + 270000])
   // The pairing does not depend on the order the steps arrive in.
   const shuffled = displaySteps([opened, w(270), a2, w(180), a1], base)
   const timesOf = (list: typeof rows) => list.filter(r => r.kind !== 'asked').map(r => r.time)
   assert.deepEqual(timesOf(shuffled), timesOf(rows))
+})
+
+test('every asked action gets its own Asked on Telegram row, an automatic run gets none', () => {
+  const act = (sec: number, title: string) => step('action', T0 + sec * 1000, title, 'Restarted. Back up 60 s later.', 'worked')
+  const rows = displaySteps([opened, act(60, 'Approved'), act(120, 'Ran automatically'), act(400, 'Approved')], base)
+  assert.deepEqual(rows.map(r => r.title), ['Incident opened', 'Asked on Telegram', 'Approved', 'Ran automatically', 'Asked on Telegram', 'Approved'])
+  const asked = rows.filter(r => r.kind === 'asked')
+  assert.equal(asked.length, 2)
+  assert.equal(new Set(rows.map(r => r.key)).size, rows.length)
+  assert.ok(asked.every(r => r.time === null && r.timeText === NOT_RECORDED))
+  assert.equal(displaySteps([opened, act(60, 'Approved'), act(400, 'Approved')], { ...base, plain: true }).filter(r => r.kind === 'asked').length, 0)
 })
 
 test('an action with no stored time gets no time note', () => {

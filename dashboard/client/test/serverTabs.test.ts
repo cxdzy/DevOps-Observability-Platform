@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { defaultServerKey, tabState, tabWord, usageLine } from '../src/lib/serverTabs.ts'
+import { defaultServerKey, serviceCount, servicesLinkText, tabState, tabWord, usageLine } from '../src/lib/serverTabs.ts'
 
 test('the default server is the first with a problem, else main, else the first', () => {
   assert.equal(defaultServerKey([{ key: 'main', up: true }, { key: 'testing', up: false }]), 'testing')
@@ -24,4 +24,18 @@ test('usage lines use one unit', () => {
   assert.equal(usageLine(30 * 1024 ** 3, 76.4 * 1024 ** 3, 'GiB'), '30.0 / 76.4 GiB'.replace('30.0', '30'))
   assert.equal(usageLine(null, 5, 'MiB'), 'No data')
   assert.equal(usageLine(5, null, 'GiB'), 'No data')
+})
+
+test('service count is expected plus extra containers, never invented', () => {
+  const s = { expected: [{ name: 'a' }, { name: 'b' }], containers: [{ name: 'a' }, { name: 'x' }] }
+  assert.equal(serviceCount(s), 3)
+  assert.equal(serviceCount({ expected: [], containers: [] }), 0)
+  assert.equal(serviceCount({ ...s, unknown: true }), null)
+  assert.equal(serviceCount(null), null)
+})
+
+test('services link text', () => {
+  assert.equal(servicesLinkText(12), 'Show the 12 services on Resources')
+  assert.equal(servicesLinkText(1), 'Show the 1 service on Resources')
+  assert.equal(servicesLinkText(null), 'Show services on Resources')
 })

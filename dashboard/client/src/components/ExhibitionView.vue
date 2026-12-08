@@ -13,7 +13,7 @@ import StatusChip from '@/components/StatusChip.vue'
 import { api, usePoll } from '@/composables/useApi'
 import { useTheme } from '@/composables/useTheme'
 import { clockTime, fixed, shortDate } from '@/lib/format'
-import { explanationFallback } from '@/lib/incident'
+import { actionText, explanationFallback } from '@/lib/incident'
 import { TIER_SHAPE, TIER_STYLE, toTier } from '@/lib/tier'
 
 // ECharts stays out of the main chunk: the score chart is downloaded when this view first shows it.
@@ -326,6 +326,14 @@ const incidentFacts = computed(() => {
   return parts.join(', ')
 })
 
+// Tier and planned action only. The result of the action is in the timeline, which loads itself.
+const incidentOutcome = computed(() => {
+  const i = lastIncident.value
+  if (!i) return ''
+  const tier = `${TIER_STYLE[incidentTier.value].label} tier`
+  return i.action ? `${tier}, ${actionText(i.action)}` : tier
+})
+
 // ---- Results screen ----
 // Formulas copied from EvaluationView.vue (measured, cards): false positive rate is false_alarms
 // over flagged_minutes, recall is the stored detection rate, lead time is the stored median.
@@ -481,6 +489,7 @@ const runModel = computed(() => evaluation.value?.run.model ?? null)
               </span>
               <span class="ex-t-body text-muted-foreground">{{ incidentFacts }}</span>
             </div>
+            <p class="ex-t-body m-0 shrink-0 truncate font-semibold">{{ incidentOutcome }}</p>
             <div v-if="sections" class="flex flex-col ex-sections">
               <div v-for="[title, text] in sections" :key="title">
                 <h3 class="ex-t-body m-0 font-semibold text-muted-foreground">{{ title }}</h3>

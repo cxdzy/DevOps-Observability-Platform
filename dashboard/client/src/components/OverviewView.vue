@@ -11,7 +11,6 @@ import OverviewStatusIcon from '@/components/OverviewStatusIcon.vue'
 import ProjectsSection from '@/components/ProjectsSection.vue'
 import RecentActivity from '@/components/RecentActivity.vue'
 import ServersSection from '@/components/ServersSection.vue'
-import ServicesTable from '@/components/ServicesTable.vue'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, getForecast, usePoll } from '@/composables/useApi'
 import { useAuth } from '@/composables/useAuth'
@@ -19,6 +18,7 @@ import { publishOverviewStatus } from '@/composables/useOverviewStatus'
 import { buildActivityRows, filterOptions, restartsLast24h } from '@/lib/overviewActivity'
 import { fleetSubtitle, projectCards, projectsCard } from '@/lib/overviewFleet'
 import { containersSummary, incidentsSummary, overviewStatus } from '@/lib/overviewStatus'
+import { serviceCount } from '@/lib/serverTabs'
 import { TIER_SHAPE, TIER_STYLE } from '@/lib/tier'
 
 // ECharts is large, so the metric chart is downloaded only when it is first shown.
@@ -211,10 +211,8 @@ const greeting = computed(() => {
   return hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
 })
 
-const mainNode = computed(() => nodes.data.value.find(n => n.key === 'main') ?? null)
-
-// cAdvisor named no container at all, so which services run is not known.
-const servicesUnknown = computed(() => services.data.value?.unknown === true)
+// The count in the Servers card link. Null (no number) unless the services list loaded and is known.
+const serviceTotal = computed(() => (services.failed.value || !services.loaded.value ? null : serviceCount(services.data.value)))
 
 const card = 'rounded-xl border border-border p-4'
 const bigNumber = 'mt-2 font-mono text-[28px] font-medium tracking-[-0.02em]'
@@ -299,6 +297,7 @@ const bigNumber = 'mt-2 font-mono text-[28px] font-medium tracking-[-0.02em]'
           <div v-for="line in containersInfo.lines" :key="line.text" class="mt-0.5 text-xs [overflow-wrap:anywhere]" :class="line.noData ? 'text-tier-medium-fg' : 'text-muted-foreground'">{{ line.text }}</div>
         </template>
         <p v-else class="mt-2.5 text-[13px] text-muted-foreground">No data. Retrying in 30 s.</p>
+        <p v-if="services.loaded.value && !services.failed.value && services.data.value?.unknown" class="mt-1 text-xs text-tier-medium-fg [overflow-wrap:anywhere]" role="status">Container metrics are not available. Check that cAdvisor is running.</p>
       </section>
     </template>
   </div>
@@ -363,28 +362,12 @@ const bigNumber = 'mt-2 font-mono text-[28px] font-medium tracking-[-0.02em]'
     />
   </div>
 
-  <!-- Shown instead of the table, which would otherwise list every expected service as missing. -->
-  <section v-if="!loading && servicesUnknown" aria-labelledby="services-title" class="overflow-hidden rounded-xl border border-border">
-    <h2 id="services-title" class="px-[18px] py-3.5 text-[15px] font-semibold">
-      Services<template v-if="mainNode?.displayName"> on <span class="font-mono">{{ mainNode.displayName }}</span></template>
-    </h2>
-    <p class="mx-[18px] mb-4 rounded-lg bg-tier-high-bg p-3 text-[13px] text-tier-high-fg" role="alert">
-      Container metrics are not available. Check that cAdvisor is running.
-    </p>
-  </section>
-  <ServicesTable
-    v-else
-    :services="services.data.value"
-    :server-name="mainNode?.displayName ?? null"
-    :loading="loading"
-    :failed="services.failed.value"
-  />
-
   <ServersSection
     :nodes="nodes.data.value"
     :projects="projects"
     :loading="loading"
     :failed="nodes.failed.value"
     :loaded="nodes.loaded.value"
+    :service-count="serviceTotal"
   />
 </template>

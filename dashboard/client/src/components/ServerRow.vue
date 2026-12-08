@@ -2,10 +2,10 @@
 import type { NodeInfo, ProjectRow } from '@/types'
 import { computed } from 'vue'
 import { NO_DATA, percentUsed } from '@/lib/format'
-import { usageLine } from '@/lib/serverTabs'
+import { servicesLinkText, usageLine } from '@/lib/serverTabs'
 
 // The panel of the selected server tab.
-const props = defineProps<{ node: NodeInfo, projects: ProjectRow[] }>()
+const props = defineProps<{ node: NodeInfo, projects: ProjectRow[], serviceCount?: number | null }>()
 
 // Offline: not responding (up false) or no data at all (up null). Every value reads No data.
 const offline = computed(() => props.node.up !== true)
@@ -85,5 +85,11 @@ const containers = computed(() => (offline.value ? null : props.node.containers)
       </template>
       <span v-else class="text-muted-foreground">none</span>
     </p>
+
+    <a
+      v-if="node.key === 'main'"
+      href="#resources?node=main&tab=containers"
+      class="inline-flex w-fit items-center rounded text-[13px] text-foreground underline underline-offset-3 hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring pointer-coarse:min-h-11 max-sm:min-h-11"
+    >{{ servicesLinkText(serviceCount ?? null) }}</a>
   </div>
 </template>

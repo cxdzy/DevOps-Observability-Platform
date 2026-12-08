@@ -173,7 +173,7 @@ function pastRow(step: TimelineStep, index: number, plain: boolean | undefined):
 // - rollback_not_run: hidden while the incident is open. Otherwise, when the rule did not apply (not
 //   a high tier, or no deployment) it reads "Rollback not needed" with the reason. It stays
 //   "Rollback not run" only when both conditions held and no rollback was recorded.
-// - An "Asked on Telegram" row, with no time, goes before the first action only when that action is
+// - An "Asked on Telegram" row, with no time, goes before every action that is
 //   Approved, Rejected, Expired or "Skipped, incident already closed" (someone was asked). While the incident is open with a planned restart or
 //   rollback and no action yet, the same slot is the "Now" row "Waiting for approval", followed by
 //   "Next" rows. The action row is written only when n8n has finished, so a running action cannot
@@ -197,8 +197,8 @@ export function displaySteps(steps: TimelineStep[] | null | undefined, opts: Dis
       return
     }
     const rows: DisplayRow[] = []
-    if (!opts.plain && i === firstAction && ASKED_TITLES.includes(step.title)) {
-      rows.push({ key: 'asked', kind: 'asked', time: null, timeText: NOT_RECORDED, title: 'Asked on Telegram', detail: ASKED_DETAIL, family: 'info', muted: false, state: 'past' })
+    if (!opts.plain && step.kind === 'action' && ASKED_TITLES.includes(step.title)) {
+      rows.push({ key: `asked-${i}`, kind: 'asked', time: null, timeText: NOT_RECORDED, title: 'Asked on Telegram', detail: ASKED_DETAIL, family: 'info', muted: false, state: 'past' })
     }
     const row = pastRow(step, i, opts.plain)
     // The action row is stored when n8n finishes, not when the action started. Plain mode skips this

@@ -12,6 +12,8 @@ const props = defineProps<{
   loading: boolean
   failed: boolean
   loaded: boolean
+  // Number of services on the main server, or null when not known.
+  serviceCount?: number | null
 }>()
 
 const reporting = computed(() => props.nodes.filter(n => n.up === true).length)
@@ -91,6 +93,7 @@ function onKey(event: KeyboardEvent, index: number) {
           :aria-labelledby="`server-tab-${selected.key}`"
           :node="selected"
           :projects="projects"
+          :service-count="serviceCount ?? null"
         />
         <p v-else class="p-4 text-[13px] text-muted-foreground">No data</p>
       </div>
