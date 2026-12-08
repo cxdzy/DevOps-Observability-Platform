@@ -7,6 +7,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import VChart from 'vue-echarts'
 import { useWheelScrollsPage } from '@/components/ResourceChart.vue'
+import { niceRange } from '@/lib/axis'
 import { LINE_ICON, MONO, useChartTheme, withAlpha } from '@/lib/chartTheme'
 import { clockTime, localDateTime } from '@/lib/format'
 
@@ -73,9 +74,10 @@ function tooltip(params: unknown): string {
   return `${localDateTime(first.value[0])}<br>${current.value.label}: ${first.value[1].toFixed(current.value.digits)} ${current.value.unit}`
 }
 
-// The y range of the shown metric. Real values are never cut: when the data spans less than minSpan
-// the range is widened around the middle of the data, and it never goes below zero.
-const yRange = computed<{ min?: number, max?: number }>(() => {
+// The y range of the shown metric, with round ends and a round step. Real values are never cut: when
+// the data spans less than minSpan the range is widened around the middle of the data, and it never
+// goes below zero.
+const yRange = computed<{ min?: number, max?: number, interval?: number, decimals?: number }>(() => {
   let lo = Infinity
   let hi = -Infinity
   for (const p of props.points) {
@@ -85,11 +87,8 @@ const yRange = computed<{ min?: number, max?: number }>(() => {
     if (v > hi) hi = v
   }
   if (lo > hi) return {}
-  const span = current.value.minSpan
-  if (hi - lo >= span) return {}
-  const mid = (lo + hi) / 2
-  const min = Math.max(0, mid - span / 2)
-  return { min, max: min + span }
+  const r = niceRange(lo, hi, current.value.minSpan)
+  return { min: r.min, max: r.max, interval: r.step, decimals: r.decimals }
 })
 
 const option = computed(() => {
@@ -165,14 +164,16 @@ const option = computed(() => {
     yAxis: {
       type: 'value',
       scale: true,
-      ...yRange.value,
+      min: yRange.value.min,
+      max: yRange.value.max,
+      interval: yRange.value.interval,
       name: m.unit,
       nameLocation: 'end',
       nameGap: 12,
       nameTextStyle: { color: c.muted, fontFamily: MONO, fontSize: 11, align: 'left' },
       axisLine: { show: false },
       splitLine: { lineStyle: { color: c.grid, type: [3, 4] } },
-      axisLabel: axisText,
+      axisLabel: { ...axisText, formatter: (v: number) => v.toFixed(yRange.value.decimals ?? 0) },
     },
     series: [
       {

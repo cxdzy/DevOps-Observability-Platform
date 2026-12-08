@@ -26,27 +26,43 @@ api.interceptors.response.use(undefined, (error) => {
 
 // Runs load on mount and then every intervalMs while enabled is true. A tick is skipped
 // while the previous load is still running. refresh() asks for a reload now, or right after
-// the current one. Becoming enabled again loads at once.
+// the current one; its promise resolves when that queued load has ended, so the data is fresh.
+// Becoming enabled again loads at once.
 export function usePoll(load: () => Promise<void>, intervalMs: number, enabled: Ref<boolean> = ref(true)) {
   let timer: number | undefined
   let running = false
   let queued = false
+  // Shared by every forced call that arrives while a load is running; resolved after the queued load.
+  let next: { promise: Promise<void>, resolve: () => void } | null = null
 
-  async function run(force = false) {
+  function waitForNext(): Promise<void> {
+    if (!next) {
+      let resolve!: () => void
+      const promise = new Promise<void>((r) => { resolve = r })
+      next = { promise, resolve }
+    }
+    return next.promise
+  }
+
+  async function run(force = false): Promise<void> {
     if (!enabled.value) return
     if (running) {
-      if (force) queued = true
-      return
+      if (!force) return
+      queued = true
+      return waitForNext()
     }
     running = true
     try {
       await load()
     } finally {
       running = false
-    }
-    if (queued) {
-      queued = false
-      run()
+      if (queued) {
+        queued = false
+        const waiting = next
+        next = null
+        // Failure of the queued load is the load's own business; the waiters only need it to be over.
+        run().catch(() => {}).finally(() => waiting?.resolve())
+      }
     }
   }
 
@@ -58,7 +74,13 @@ export function usePoll(load: () => Promise<void>, intervalMs: number, enabled: 
     run()
     timer = window.setInterval(() => run(), intervalMs)
   })
-  onUnmounted(() => window.clearInterval(timer))
+  onUnmounted(() => {
+    window.clearInterval(timer)
+    // Nothing waits for a load that will not run.
+    queued = false
+    next?.resolve()
+    next = null
+  })
 
   return { refresh: () => run(true) }
 }

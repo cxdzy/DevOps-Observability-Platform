@@ -55,6 +55,8 @@ const dt = 'text-xs text-muted-foreground'
 const dd = 'mt-1 font-mono text-lg font-medium tracking-[-0.02em] [overflow-wrap:anywhere]'
 // One line each (16 px), cut with an ellipsis, so the cells have a known height.
 const sub = 'mt-0.5 truncate text-xs text-muted-foreground'
+// The score line may wrap to a second line and is never cut.
+const subWrap = 'mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]'
 const link = 'inline-flex items-center rounded text-xs underline underline-offset-3 hover:text-foreground pointer-coarse:min-h-11 max-sm:min-h-11'
 </script>
 
@@ -77,10 +79,12 @@ const link = 'inline-flex items-center rounded text-xs underline underline-offse
     </header>
 
     <!-- Narrow card (under 30rem): two columns, score on a second row, min height 179 px
-         (1 border + 24 padding + 76 first row + 12 gap + 66 second row). Wide card: one row,
-         101 px (1 + 24 + 76). The first row is Memory with bar and note: 16 label + 4 + 28 value
-         + 4 + 6 bar + 18 note. The score cell is 16 + 4 + 28 + 18. -->
-    <dl class="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] content-start items-start gap-x-4 gap-y-3 border-t border-border px-4 py-3 @max-[29.99rem]:sm:min-h-[179px] @min-[30rem]:min-h-[101px]" :class="data.compact.hasScore ? '@min-[30rem]:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)]' : '@min-[30rem]:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]'">
+         (1 border + 24 padding + 76 first row + 12 gap + 66 second row). The score spans both
+         columns there, so its line does not wrap. Wide card: one row, 107 px (1 border + 24 padding
+         + 82). The Memory cell is 16 label + 4 + 28 value + 4 + 6 bar + 18 note = 76. The score
+         cell is 16 + 4 + 28 + 2 + 32 = 82 when its line wraps to two lines (66 on one line), so it
+         is the tallest and sets the height. Cards without a score use the same min height. -->
+    <dl class="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] content-start items-start gap-x-4 gap-y-3 border-t border-border px-4 py-3 @max-[29.99rem]:sm:min-h-[179px] @min-[30rem]:min-h-[107px]" :class="data.compact.hasScore ? '@min-[30rem]:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)]' : '@min-[30rem]:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]'">
       <div class="min-w-0">
         <dt :class="dt">Memory</dt>
         <dd :class="[dd, 'whitespace-nowrap', data.compact.memoryLine === 'No data' ? 'text-sm text-muted-foreground' : '']">{{ data.compact.memoryLine }}</dd>
@@ -100,7 +104,7 @@ const link = 'inline-flex items-center rounded text-xs underline underline-offse
       <div v-if="data.compact.hasScore" class="col-span-2 min-w-0 @min-[30rem]:col-span-1">
         <dt :class="dt">Anomaly score</dt>
         <dd :class="[dd, data.figures.score.kind === 'value' ? '' : 'text-sm text-muted-foreground']">{{ data.figures.score.text }}</dd>
-        <p v-if="data.figures.score.sub" :class="sub" :title="data.figures.score.sub">{{ data.figures.score.sub }}</p>
+        <p v-if="data.figures.score.sub" :class="subWrap">{{ data.figures.score.sub }}</p>
       </div>
     </dl>
 

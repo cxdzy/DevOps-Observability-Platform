@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Incident } from '../src/types.ts'
 import {
-  arrowTarget, defaultListState, LIST_KEY, nextIndex, pagerModel, railTitle, readListState, revealOffset, rowLine, rowModel, rowTitle, writeListState,
+  arrowTarget, keepSelection, LIST_KEY, listCollapsed, nextIndex, pagerModel, railTitle, readListState, revealOffset, rowLine, rowModel, rowTitle, writeListState,
 } from '../src/lib/incidentList.ts'
 import { clockTime, shortDate } from '../src/lib/format.ts'
 
@@ -60,30 +60,50 @@ test('rail title names time, date and tier', () => {
   assert.equal(railTitle({ start: t, tier: 'low' }), '15:05, Dec 04, Low tier')
 })
 
-test('list state defaults by width', () => {
-  assert.equal(defaultListState(1280), 'open')
-  assert.equal(defaultListState(1920), 'open')
-  assert.equal(defaultListState(1279), 'collapsed')
-  assert.equal(defaultListState(800), 'collapsed')
+test('the list is the rail by width and stored choice', () => {
+  for (const w of [1000, 1279]) {
+    for (const stored of [null, 'open', 'collapsed'] as const) assert.equal(listCollapsed(w, stored), true, `${w} ${stored}`)
+  }
+  assert.equal(listCollapsed(1366, null), true)
+  assert.equal(listCollapsed(1366, 'open'), false)
+  assert.equal(listCollapsed(1366, 'collapsed'), true)
+  assert.equal(listCollapsed(1599, null), true)
+  assert.equal(listCollapsed(1599, 'open'), false)
+  assert.equal(listCollapsed(1600, null), false)
+  assert.equal(listCollapsed(1600, 'collapsed'), true)
+  assert.equal(listCollapsed(1920, null), false)
+  assert.equal(listCollapsed(1920, 'open'), false)
+  assert.equal(listCollapsed(1920, 'collapsed'), true)
+  assert.equal(listCollapsed(1280, null), true)
 })
 
-test('list state is saved and read', () => {
+test('list state is saved and read, null when nothing is stored', () => {
   const s = memoryStorage()
-  assert.equal(readListState(() => s, 1400), 'open')
+  assert.equal(readListState(() => s), null)
+  assert.equal(s.data.size, 0)
   assert.equal(writeListState(() => s, 'collapsed'), true)
   assert.equal(s.data.get(LIST_KEY), 'collapsed')
-  assert.equal(readListState(() => s, 1400), 'collapsed')
+  assert.equal(readListState(() => s), 'collapsed')
+  writeListState(() => s, 'open')
+  assert.equal(readListState(() => s), 'open')
   s.data.set(LIST_KEY, 'junk')
-  assert.equal(readListState(() => s, 1400), 'open')
-  assert.equal(readListState(() => s, 900), 'collapsed')
+  assert.equal(readListState(() => s), null)
 })
 
-test('a storage that throws gives the default and does not crash', () => {
-  assert.equal(readListState(() => throwing, 1400), 'open')
-  assert.equal(readListState(() => throwing, 900), 'collapsed')
+test('a storage that throws gives no choice and does not crash', () => {
+  assert.equal(readListState(() => throwing), null)
+  assert.equal(readListState(() => { throw new Error('no window') }), null)
+  assert.equal(readListState(() => null), null)
   assert.equal(writeListState(() => throwing, 'open'), false)
-  assert.equal(readListState(() => { throw new Error('no window') }, 900), 'collapsed')
   assert.equal(writeListState(() => null, 'open'), false)
+})
+
+test('the selection is kept when present, else the newest, else null', () => {
+  assert.equal(keepSelection(200, [300, 200, 100]), 200)
+  assert.equal(keepSelection(50, [100, 300, 200]), 300)
+  assert.equal(keepSelection(null, [100, 300, 200]), 300)
+  assert.equal(keepSelection(200, []), null)
+  assert.equal(keepSelection(null, []), null)
 })
 
 test('arrow keys move through the list', () => {
@@ -158,4 +178,11 @@ test('reveal offset moves the least', () => {
   assert.equal(revealOffset(50, 100, 80, 200), 50)
   assert.equal(revealOffset(180, 230, 80, 200), 110)
   assert.equal(revealOffset(100, 400, 80, 200), 100)
+})
+
+test('keepSelection uses the fallback list when the first is empty', () => {
+  assert.equal(keepSelection(null, [], [100, 300, 200]), 300)
+  assert.equal(keepSelection(200, [], [100, 300, 200]), 200)
+  assert.equal(keepSelection(200, [100], [100, 300, 200]), 100)
+  assert.equal(keepSelection(null, [], []), null)
 })

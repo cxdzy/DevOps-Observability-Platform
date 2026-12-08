@@ -184,17 +184,18 @@ onUnmounted(hideTip)
       <span class="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground" aria-hidden="true">
         <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>
       </span>
-      <span class="flex min-w-0 flex-col leading-tight md:whitespace-nowrap" :class="rail && 'md:hidden'">
-        <span class="font-semibold">Observability</span>
-        <span class="truncate text-xs text-muted-foreground">Predictive monitoring</span>
+      <span class="flex min-w-0 flex-1 flex-col leading-tight md:flex-none md:whitespace-nowrap" :class="rail && 'md:hidden'">
+        <span class="truncate font-semibold">Observability</span>
+        <span class="truncate text-xs text-muted-foreground max-md:hidden">Predictive monitoring</span>
+        <!-- Phone only: the role badge takes the subtitle's place so the title keeps its room. -->
+        <span class="mt-0.5 w-fit max-w-full truncate rounded-md bg-chip px-2 py-px text-xs font-medium text-chipfg md:hidden">{{ roleLabel }}</span>
       </span>
       <!-- Phone only: the user card and the top bar toggle are hidden there. -->
-      <div class="ml-auto flex items-center gap-2 md:hidden">
-        <span class="rounded-md bg-chip px-2 py-px text-xs font-medium text-chipfg">{{ roleLabel }}</span>
-        <ThemeToggle class="size-11 bg-card" />
+      <div class="ml-auto flex shrink-0 items-center gap-2 md:hidden">
+        <ThemeToggle class="size-11 shrink-0 bg-card" />
         <a
           href="#account"
-          class="flex size-11 items-center justify-center rounded-lg border border-border no-underline"
+          class="flex size-11 shrink-0 items-center justify-center rounded-lg border border-border no-underline"
           :class="current === 'account' ? 'bg-navon text-navonfg ring-1 ring-navring' : 'bg-card text-foreground hover:bg-chip'"
           :aria-current="current === 'account' ? 'page' : undefined"
           aria-label="Account"

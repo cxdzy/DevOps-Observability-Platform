@@ -8,27 +8,33 @@ import { STATUS_STYLE } from './incident.ts'
 
 export type ListState = 'open' | 'collapsed'
 export const LIST_KEY = 'incidentsList'
-// The same width as the Tailwind xl breakpoint. The stored choice applies from here up; below it
-// the list is always the narrow rail.
+// The same width as the Tailwind xl breakpoint. A stored choice applies from here up; below it the
+// list is always the narrow rail.
 export const WIDE_WIDTH = 1280
+// With no stored choice the list is the rail below this width and open from it.
+export const OPEN_WIDTH = 1600
 
 type StorageSource = () => Pick<Storage, 'getItem' | 'setItem'> | null | undefined
 
-// Open from 1280 px, collapsed to a rail below it.
-export function defaultListState(width: number): ListState {
-  return width >= WIDE_WIDTH ? 'open' : 'collapsed'
+// Whether the list is the narrow rail. Below 1280 px it always is. From 1280 px a stored choice
+// wins; without one the rail stays until 1600 px.
+export function listCollapsed(width: number, stored: ListState | null): boolean {
+  if (width < WIDE_WIDTH) return true
+  if (stored === 'collapsed') return true
+  if (stored === 'open') return false
+  return width < OPEN_WIDTH
 }
 
-// Anything other than the two known values (missing, old or edited by hand) falls back to the width.
-export function parseListState(value: unknown, width: number): ListState {
-  return value === 'open' || value === 'collapsed' ? value : defaultListState(width)
+// Anything other than the two known values (missing, old or edited by hand) means no choice yet.
+export function parseListState(value: unknown): ListState | null {
+  return value === 'open' || value === 'collapsed' ? value : null
 }
 
-export function readListState(storage: StorageSource, width: number): ListState {
+export function readListState(storage: StorageSource): ListState | null {
   try {
-    return parseListState(storage()?.getItem(LIST_KEY), width)
+    return parseListState(storage()?.getItem(LIST_KEY))
   } catch {
-    return defaultListState(width)
+    return null
   }
 }
 
@@ -157,4 +163,16 @@ export function pagerModel(list: Pick<Incident, 'start'>[], selected: number | n
       target: older ? older.start : null,
     },
   }
+}
+
+// ---- Refresh ----
+
+// The selection after the list reloads: kept when that incident is still in the list, otherwise the
+// newest one (the largest start), and null when the list is empty. When starts is empty the fallback
+// list (for example all incidents while a filter shows none) is used instead.
+export function keepSelection(selectedStart: number | null, starts: number[], fallback: number[] = []): number | null {
+  const pool = starts.length > 0 ? starts : fallback
+  if (pool.length === 0) return null
+  if (selectedStart !== null && pool.includes(selectedStart)) return selectedStart
+  return Math.max(...pool)
 }

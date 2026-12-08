@@ -228,8 +228,8 @@ const label = 'text-xs font-medium text-muted-foreground'
         </div>
       </details>
 
-      <!-- Timeline beside the memory chart -->
-      <div class="grid items-start gap-4 lg:grid-cols-2">
+      <!-- Timeline beside the memory chart when the incident area (a @container in the page) is at least 900 px wide, stacked above it otherwise -->
+      <div class="grid items-start gap-4 @min-[900px]:grid-cols-2">
         <div class="min-w-0 rounded-xl border border-border p-4">
           <p v-if="!incident.job" class="text-[13px] text-muted-foreground">Timeline not available, no job recorded</p>
           <IncidentTimelineList

@@ -9,7 +9,7 @@ import IncidentListPanel from '@/components/IncidentListPanel.vue'
 import IncidentPager from '@/components/IncidentPager.vue'
 import RangeSelect from '@/components/RangeSelect.vue'
 import { Skeleton } from '@/components/ui/skeleton'
-import { readListState, revealOffset, WIDE_WIDTH, writeListState } from '@/lib/incidentList'
+import { keepSelection, listCollapsed, OPEN_WIDTH, readListState, revealOffset, WIDE_WIDTH, writeListState } from '@/lib/incidentList'
 import { FLAG_TIERS, TIER_STYLE, toTier } from '@/lib/tier'
 
 const props = defineProps<{
@@ -17,6 +17,8 @@ const props = defineProps<{
   loading: boolean
   failed: boolean
   loaded: boolean
+  // Reloads the incident list now (owned by the dashboard shell). Resolves when the load has ended.
+  reload?: () => Promise<void>
 }>()
 const hours = defineModel<number>('hours', { required: true })
 const selected = defineModel<number | null>('selected', { required: true })
@@ -57,39 +59,55 @@ function choose(start: number) {
   if (window.location.hash.startsWith('#incidents?')) history.replaceState(null, '', '#incidents')
 }
 
-// The newest incident opens by itself when nothing is selected, so the explanation is the first
-// thing on the page.
+// The one rule for the selection: when nothing is selected, or the selected incident is gone from the
+// list after a reload, keepSelection opens the newest visible incident (the newest of all when the
+// filter shows none), so the explanation is the first thing on the page. A deep-linked start that is
+// not in the data keeps its selection and shows the "not in the data" message.
 watch(
   () => [props.loaded, props.loading, props.incidents] as const,
   () => {
-    if ((selected.value !== null && (incident.value !== null || deepLink.value !== null)) || !props.loaded || props.loading || props.incidents.length === 0) return
-    selected.value = props.incidents.reduce((a, b) => (b.start > a.start ? b : a)).start
+    if ((selected.value !== null && (incident.value !== null || deepLink.value !== null)) || !props.loaded || props.loading) return
+    selected.value = keepSelection(selected.value, visible.value.map(i => i.start), props.incidents.map(i => i.start))
   },
   { immediate: true },
 )
 
 const linkMissing = computed(() => deepLink.value !== null && props.loaded && !props.loading && incident.value === null)
 
-// Open or collapsed list, remembered like the sidebar rail. The stored choice applies from 1280 px;
-// without one the list is open there. Below 1280 px it is always the 72 px rail, and below 768 px
-// the list is not shown at all (cards are).
+// Open or collapsed list, remembered like the sidebar rail. Below 1280 px it is always the 72 px rail
+// and below 768 px the list is not shown at all (cards are). From 1280 px a stored choice wins; with
+// none, the list is the rail until 1600 px and open from there. The choice is stored only on toggle.
 const LIST_ID = 'incident-list'
-const listState = ref<ListState>(readListState(() => window.localStorage, WIDE_WIDTH))
+const stored = ref<ListState | null>(readListState(() => window.localStorage))
+const width = ref(window.innerWidth)
+const rail = computed(() => listCollapsed(width.value, stored.value))
 function toggleList() {
-  listState.value = listState.value === 'open' ? 'collapsed' : 'open'
-  writeListState(() => window.localStorage, listState.value)
+  stored.value = rail.value ? 'open' : 'collapsed'
+  writeListState(() => window.localStorage, stored.value)
 }
-const wideQuery = window.matchMedia(`(min-width: ${WIDE_WIDTH}px)`)
-const wide = ref(wideQuery.matches)
-function onWide(event: MediaQueryListEvent) { wide.value = event.matches }
-onMounted(() => wideQuery.addEventListener('change', onWide))
-onBeforeUnmount(() => wideQuery.removeEventListener('change', onWide))
-const rail = computed(() => !wide.value || listState.value === 'collapsed')
+const widthQueries = [WIDE_WIDTH, OPEN_WIDTH].map(w => window.matchMedia(`(min-width: ${w}px)`))
+function onWidth() { width.value = window.innerWidth }
+onMounted(() => {
+  onWidth()
+  widthQueries.forEach(q => q.addEventListener('change', onWidth))
+})
+onBeforeUnmount(() => widthQueries.forEach(q => q.removeEventListener('change', onWidth)))
 
-// The one Refresh button reloads the timeline of the selected incident. The incident list itself is
-// polled by the dashboard shell, so it is not reloaded from here.
+// The one Refresh button reloads the incident list and the timeline of the selected incident. The
+// selection stays when that incident is still in the list; if it is gone the watcher above opens the
+// newest visible one once the new list arrives.
 const detail = ref<InstanceType<typeof IncidentDetail> | null>(null)
-const refreshing = computed(() => detail.value?.status === 'loading')
+const refreshingAll = ref(false)
+const refreshing = computed(() => refreshingAll.value || detail.value?.status === 'loading')
+async function refreshAll() {
+  if (refreshingAll.value) return
+  refreshingAll.value = true
+  try {
+    await Promise.allSettled([props.reload?.(), detail.value?.reload()])
+  } finally {
+    refreshingAll.value = false
+  }
+}
 
 // Keep the selected row, rail item or card in view when the selection changes (for example from the
 // pager). Only the list (the aside) or the phone card row scrolls, never the page, so this sets their
@@ -152,9 +170,10 @@ const rangeText = computed(() =>
         <RangeSelect v-model="hours" />
         <button
           type="button"
-          class="inline-flex min-h-9 items-center rounded-lg border border-border px-4 text-[13px] font-medium text-foreground hover:bg-chip disabled:opacity-60 pointer-coarse:min-h-11 max-sm:min-h-11"
-          :disabled="!incident || refreshing"
-          @click="detail?.reload()"
+          class="inline-flex min-h-9 items-center rounded-lg border border-border px-4 text-[13px] font-medium text-foreground hover:bg-chip focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60 motion-reduce:transition-none pointer-coarse:min-h-11 max-sm:min-h-11"
+          :disabled="refreshing"
+          :aria-busy="refreshing"
+          @click="refreshAll"
         >
           Refresh
         </button>
@@ -198,7 +217,7 @@ const rangeText = computed(() =>
               @toggle="toggleList"
             />
           </aside>
-          <div class="flex min-w-0 flex-col gap-4">
+          <div class="@container flex min-w-0 flex-col gap-4">
             <IncidentDetail ref="detail" :incident="incident" />
             <IncidentPager :incidents="visible" :selected="selected" @select="choose" />
           </div>
