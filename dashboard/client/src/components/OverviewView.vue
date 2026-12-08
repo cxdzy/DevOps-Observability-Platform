@@ -1,22 +1,25 @@
 <script setup lang="ts">
 import type { ContainerForecast } from '@/composables/useApi'
 import type { ActivityItem, DeploymentRun, DeploymentsResponse, AnomalyPoint, ChartWindow, EventsResponse, Health, Incident, LatestAnomaly, NodeInfo, ProjectRow, ServicesInfo, StatusInfo, ZoomWindow } from '@/types'
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import ChartLoadError from '@/components/ChartLoadError.vue'
 import ChartSkeleton from '@/components/ChartSkeleton.vue'
 import ChartToolbar from '@/components/ChartToolbar.vue'
 import EventLane from '@/components/EventLane.vue'
+import LatestIncidentCard from '@/components/LatestIncidentCard.vue'
+import OverviewStatusIcon from '@/components/OverviewStatusIcon.vue'
 import ProjectsSection from '@/components/ProjectsSection.vue'
 import RecentActivity from '@/components/RecentActivity.vue'
 import ServersSection from '@/components/ServersSection.vue'
 import ServicesTable from '@/components/ServicesTable.vue'
-import StatusChip from '@/components/StatusChip.vue'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, getForecast, usePoll } from '@/composables/useApi'
 import { useAuth } from '@/composables/useAuth'
+import { publishOverviewStatus } from '@/composables/useOverviewStatus'
 import { buildActivityRows, filterOptions, restartsLast24h } from '@/lib/overviewActivity'
-import { containersCard, fleetSubtitle, INCIDENTS_NOTE_GENERIC, incidentsNote, projectCards, projectsCard, statusCard } from '@/lib/overviewFleet'
-import { FLAG_TIERS, TIER_STYLE, toTier } from '@/lib/tier'
+import { fleetSubtitle, projectCards, projectsCard } from '@/lib/overviewFleet'
+import { containersSummary, incidentsSummary, overviewStatus } from '@/lib/overviewStatus'
+import { TIER_SHAPE, TIER_STYLE } from '@/lib/tier'
 
 // ECharts is large, so the metric chart is downloaded only when it is first shown.
 const MetricChart = defineAsyncComponent({
@@ -80,6 +83,7 @@ async function load() {
   apply(serviceStatus, st, v => isObject(v) && typeof (v as StatusInfo).state === 'string')
   apply(events, ev, v => isObject(v) && isArray((v as EventsResponse).events))
   loading.value = false
+  publishOverviewStatus(status.value)
   emit('refreshed', h.status === 'fulfilled')
 }
 
@@ -146,24 +150,27 @@ const { me } = useAuth()
 const isAdmin = computed(() => me.value?.role === 'admin')
 
 const cardList = computed(() => projectCards(projects.value, { latest: latest.data.value, incidents: incidents.data.value, forecasts: forecasts.value }))
-// Expected platform services that are not running, from the services table data.
-const missingServices = computed(() => {
-  const s = services.data.value
-  if (!s || s.unknown) return 0
-  const running = new Set(s.containers.map(c => c.name))
-  return s.expected.filter(e => !running.has(e.name)).length
-})
 const subtitle = computed(() => (projectsLoaded.value && nodes.loaded.value ?fleetSubtitle(projects.value, nodes.data.value.length) : ''))
-const statusInfo = computed(() => statusCard({
-  projects: projects.value,
-  nodes: nodes.data.value,
-  openIncident: openIncident.value,
-  incidentsKnown: incidents.loaded.value && projectsLoaded.value && nodes.loaded.value,
-  projectsKnown: projectsLoaded.value,
-  missingServices: missingServices.value,
+// The one status: the title chip, the Status card and the sidebar line all show this result. A source
+// that has not loaded is passed as null, so it can never give "Normal".
+const status = computed(() => overviewStatus({
+  incidents: incidents.loaded.value ? incidents.data.value : null,
+  nodes: nodes.loaded.value ? nodes.data.value : null,
+  projects: projectsLoaded.value ? projects.value : null,
+  model: serviceStatus.loaded.value && !serviceStatus.failed.value ? serviceStatus.data.value : null,
 }))
+// Published only after the first load, so the sidebar never shows "Status unknown" for a page that is still loading.
+watch(status, (value) => { if (!loading.value) publishOverviewStatus(value) })
+const TONE_CLASS = {
+  ok: 'bg-okbg text-ok',
+  attention: 'bg-tier-medium-bg text-tier-medium-fg',
+  incident: 'bg-tier-high-bg text-tier-high-fg',
+  unknown: 'bg-chip text-chipfg',
+} as const
+const TONE_TEXT = { ok: 'text-ok', attention: 'text-tier-medium-fg', incident: 'text-tier-high-fg', unknown: 'text-foreground' } as const
 const projectsInfo = computed(() => projectsCard(projects.value, isAdmin.value))
-const containersInfo = computed(() => containersCard(nodes.data.value, services.data.value))
+const containersInfo = computed(() => containersSummary(nodes.data.value, services.data.value))
+const incidentsInfo = computed(() => incidentsSummary(incidents.data.value))
 const activityRows = computed(() => buildActivityRows(activity.data.value, projects.value, runsByProject.value))
 const activityOptions = computed(() => filterOptions(projects.value))
 const restartsByProject = computed(() => Object.fromEntries(projects.value.map(p => [p.key, restartsLast24h(p)])))
@@ -209,12 +216,6 @@ const mainNode = computed(() => nodes.data.value.find(n => n.key === 'main') ?? 
 // cAdvisor named no container at all, so which services run is not known.
 const servicesUnknown = computed(() => services.data.value?.unknown === true)
 
-const openIncident = computed(() => incidents.data.value.some(i => i.status === 'open'))
-const tierCounts = computed(() =>
-  FLAG_TIERS.map(tier => ({ tier, count: incidents.data.value.filter(i => toTier(i.tier) === tier).length })),
-)
-
-const chip = 'rounded-md px-2 py-px text-xs font-medium'
 const card = 'rounded-xl border border-border p-4'
 const bigNumber = 'mt-2 font-mono text-[28px] font-medium tracking-[-0.02em]'
 </script>
@@ -225,21 +226,20 @@ const bigNumber = 'mt-2 font-mono text-[28px] font-medium tracking-[-0.02em]'
       <p class="text-[13px] text-muted-foreground">{{ greeting }}</p>
       <div class="mt-0.5 flex flex-wrap items-center gap-3">
         <h1 class="text-2xl font-semibold tracking-[-0.02em]">Overview</h1>
-        <StatusChip :status="serviceStatus.data.value" :failed="serviceStatus.failed.value" />
+        <span
+          v-if="!loading"
+          class="inline-flex items-center gap-1.5 rounded-md px-2 py-px text-xs font-medium"
+          :class="TONE_CLASS[status.tone]"
+        >
+          <OverviewStatusIcon :tone="status.tone" />{{ status.chip }}
+        </span>
       </div>
       <p v-if="subtitle" class="mt-1 text-[13px] text-muted-foreground">{{ subtitle }}</p>
     </div>
-    <a href="#incidents" class="inline-flex min-h-9 items-center pointer-coarse:min-h-11 rounded-lg border border-border px-3.5 text-[13px] font-medium text-foreground no-underline hover:bg-chip">
+    <a href="#incidents" class="inline-flex min-h-9 items-center pointer-coarse:min-h-11 max-sm:min-h-11 rounded-lg border border-border px-3.5 text-[13px] font-medium text-foreground no-underline hover:bg-chip">
       Open incidents
     </a>
   </div>
-
-  <StatusChip
-    v-if="serviceStatus.failed.value || (serviceStatus.data.value && serviceStatus.data.value.state !== 'normal')"
-    variant="banner"
-    :status="serviceStatus.data.value"
-    :failed="serviceStatus.failed.value"
-  />
 
   <p v-if="health.failed.value" class="rounded-lg bg-tier-high-bg p-3 text-[13px] text-tier-high-fg" role="alert">
     The API did not answer. Retrying in 30 s.
@@ -255,14 +255,16 @@ const bigNumber = 'mt-2 font-mono text-[28px] font-medium tracking-[-0.02em]'
 
     <template v-else>
       <section aria-label="Status" :class="card">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-[13px] text-muted-foreground">Status</span>
-          <span
-            :class="[chip, statusInfo.ok === true ? 'bg-okbg text-ok' : statusInfo.ok === false ? 'bg-tier-high-bg text-tier-high-fg' : 'bg-chip text-chipfg']"
-          >{{ statusInfo.chip }}</span>
+        <div class="text-[13px] text-muted-foreground">Status</div>
+        <div class="mt-2.5 flex items-center gap-2 text-[22px] font-semibold tracking-[-0.02em]" :class="TONE_TEXT[status.tone]">
+          <OverviewStatusIcon :tone="status.tone" class="size-4" />{{ status.headline }}
         </div>
-        <div class="mt-2.5 text-[22px] font-semibold tracking-[-0.02em]">{{ statusInfo.title }}</div>
-        <div class="mt-1 text-xs text-muted-foreground">{{ statusInfo.line }}</div>
+        <div class="mt-1 text-xs text-muted-foreground">{{ status.reason }}</div>
+        <a
+          v-if="status.link"
+          :href="status.link.href"
+          class="mt-1.5 inline-flex rounded text-xs text-foreground underline underline-offset-3 hover:text-muted-foreground pointer-coarse:min-h-11 pointer-coarse:items-center max-sm:min-h-11 max-sm:items-center"
+        >{{ status.link.text }}</a>
       </section>
 
       <section aria-label="Projects" :class="card">
@@ -270,7 +272,7 @@ const bigNumber = 'mt-2 font-mono text-[28px] font-medium tracking-[-0.02em]'
         <template v-if="projectsLoaded">
           <div :class="bigNumber">{{ projectsInfo.count }}</div>
           <div class="mt-0.5 text-xs text-muted-foreground">{{ projectsInfo.line }}</div>
-          <a v-if="projectsInfo.addHint" href="#settings" class="mt-1 inline-flex rounded text-xs text-muted-foreground underline underline-offset-3 hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:items-center">{{ projectsInfo.addHint }}</a>
+          <a v-if="projectsInfo.addHint" href="#settings" class="mt-1 inline-flex rounded text-xs text-muted-foreground underline underline-offset-3 hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:items-center max-sm:min-h-11 max-sm:items-center">{{ projectsInfo.addHint }}</a>
         </template>
         <p v-else class="mt-2.5 text-[13px] text-muted-foreground">No data. Retrying in 30 s.</p>
       </section>
@@ -278,13 +280,14 @@ const bigNumber = 'mt-2 font-mono text-[28px] font-medium tracking-[-0.02em]'
       <section aria-label="Incidents in the last 6 hours" :class="card">
         <div class="text-[13px] text-muted-foreground">Incidents, last 6 h</div>
         <template v-if="incidents.loaded.value">
-          <div :class="bigNumber">{{ incidents.data.value.length }}</div>
+          <div :class="bigNumber">{{ incidentsInfo.count }}</div>
           <div class="mt-1 flex flex-wrap gap-1.5">
-            <span v-for="c in tierCounts" :key="c.tier" class="rounded-md px-1.5 text-[11px] font-semibold" :class="TIER_STYLE[c.tier].badgeClass">
+            <span v-for="c in incidentsInfo.perTier" :key="c.tier" class="inline-flex items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold" :class="TIER_STYLE[c.tier].badgeClass">
+              <svg class="size-2" viewBox="0 0 12 12" aria-hidden="true"><path :d="TIER_SHAPE[c.tier]" :style="{ fill: `var(${TIER_STYLE[c.tier].markerVar})` }" /></svg>
               {{ c.count }} {{ TIER_STYLE[c.tier].label }}
             </span>
           </div>
-          <div class="mt-1.5 text-xs text-muted-foreground">{{ projectsLoaded ? incidentsNote(projects) : INCIDENTS_NOTE_GENERIC }}</div>
+          <div class="mt-1.5 text-xs text-muted-foreground">{{ incidentsInfo.openText }}</div>
         </template>
         <p v-else class="mt-2.5 text-[13px] text-muted-foreground">No data. Retrying in 30 s.</p>
       </section>
@@ -293,12 +296,14 @@ const bigNumber = 'mt-2 font-mono text-[28px] font-medium tracking-[-0.02em]'
         <div class="text-[13px] text-muted-foreground">Containers running</div>
         <template v-if="containersInfo.total !== null">
           <div :class="bigNumber">{{ containersInfo.total }}</div>
-          <div v-for="line in containersInfo.lines" :key="line" class="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">{{ line }}</div>
+          <div v-for="line in containersInfo.lines" :key="line.text" class="mt-0.5 text-xs [overflow-wrap:anywhere]" :class="line.noData ? 'text-tier-medium-fg' : 'text-muted-foreground'">{{ line.text }}</div>
         </template>
         <p v-else class="mt-2.5 text-[13px] text-muted-foreground">No data. Retrying in 30 s.</p>
       </section>
     </template>
   </div>
+
+  <LatestIncidentCard />
 
   <ProjectsSection
     :projects="cardList"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Incident } from '@/types'
 import type { Tier } from '@/lib/tier'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import IncidentDetail from '@/components/IncidentDetail.vue'
 import IncidentList from '@/components/IncidentList.vue'
 import RangeSelect from '@/components/RangeSelect.vue'
@@ -28,6 +28,44 @@ const visible = computed(() =>
 )
 const incident = computed(() => props.incidents.find(i => i.start === selected.value) ?? null)
 
+// The Overview links to "#incidents?start=<ms>". The start is read on mount and on every hash
+// change; it selects that incident and widens the range when the incident is older than it.
+const RANGE_HOURS = [6, 24, 72, 168]
+const deepLink = ref<number | null>(null)
+function readHash() {
+  const match = /^#incidents\?(.*)$/.exec(window.location.hash)
+  const start = Number(new URLSearchParams(match?.[1] ?? '').get('start'))
+  if (!match || !Number.isFinite(start) || start <= 0) return
+  deepLink.value = start
+  selected.value = start
+  const age = (Date.now() - start) / 3600000
+  if (age > hours.value) hours.value = RANGE_HOURS.find(h => h >= age) ?? RANGE_HOURS[RANGE_HOURS.length - 1]
+}
+onMounted(() => {
+  readHash()
+  window.addEventListener('hashchange', readHash)
+})
+onBeforeUnmount(() => window.removeEventListener('hashchange', readHash))
+
+function choose(start: number) {
+  deepLink.value = null
+  selected.value = start
+  if (window.location.hash.startsWith('#incidents?')) history.replaceState(null, '', '#incidents')
+}
+
+// The newest incident opens by itself when nothing is selected, so the explanation is the first
+// thing on the page.
+watch(
+  () => [props.loaded, props.loading, props.incidents] as const,
+  () => {
+    if ((selected.value !== null && (incident.value !== null || deepLink.value !== null)) || !props.loaded || props.loading || props.incidents.length === 0) return
+    selected.value = props.incidents.reduce((a, b) => (b.start > a.start ? b : a)).start
+  },
+  { immediate: true },
+)
+
+const linkMissing = computed(() => deepLink.value !== null && props.loaded && !props.loading && incident.value === null)
+
 const rangeText = computed(() =>
   hours.value > 24 && hours.value % 24 === 0 ? `${hours.value / 24} days` : `${hours.value} hours`,
 )
@@ -48,7 +86,7 @@ const rangeText = computed(() =>
           v-for="f in FILTERS"
           :key="f.value"
           type="button"
-          class="min-h-9 rounded-md px-3 text-[13px] md:min-h-8"
+          class="min-h-9 rounded-md px-3 text-[13px] pointer-coarse:min-h-11 max-sm:min-h-11 md:min-h-8"
           :class="filter === f.value ? 'bg-card font-medium text-foreground ring-1 ring-border' : 'text-muted-foreground hover:text-foreground'"
           :aria-pressed="filter === f.value"
           @click="filter = f.value"
@@ -73,13 +111,17 @@ const rangeText = computed(() =>
       Incident data could not be refreshed. Showing the last loaded data.
     </p>
 
-    <div class="flex flex-wrap items-start gap-4">
-      <div class="min-w-0 flex-[3_1_440px]">
-        <p v-if="incidents.length === 0" class="rounded-xl border border-border py-16 text-center text-[13px] text-muted-foreground">No data in this range</p>
-        <p v-else-if="visible.length === 0" class="rounded-xl border border-border py-16 text-center text-[13px] text-muted-foreground">No incidents match this filter</p>
-        <IncidentList v-else :incidents="visible" :selected="selected" @select="selected = $event" />
-      </div>
-      <IncidentDetail class="min-w-0 flex-[2_1_320px]" :incident="incident" />
-    </div>
+    <p v-if="linkMissing" class="text-[13px] text-muted-foreground" role="status">That incident is not in the data for this range.</p>
+
+    <p v-if="incidents.length === 0" class="rounded-xl border border-border py-16 text-center text-[13px] text-muted-foreground">No data in this range</p>
+    <template v-else>
+      <IncidentDetail :incident="incident" />
+
+      <section aria-labelledby="all-incidents" class="flex flex-col gap-2">
+        <h2 id="all-incidents" class="text-[15px] font-semibold">All incidents</h2>
+        <p v-if="visible.length === 0" class="rounded-xl border border-border py-16 text-center text-[13px] text-muted-foreground">No incidents match this filter</p>
+        <IncidentList v-else :incidents="visible" :selected="selected" @select="choose" />
+      </section>
+    </template>
   </template>
 </template>

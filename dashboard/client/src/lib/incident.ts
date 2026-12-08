@@ -1,4 +1,6 @@
-import type { Incident, IncidentStatus } from '@/types'
+import type { AnomalyPoint, Incident, IncidentStatus, IncidentTimeline, ProjectRow, TimelineFamily, TimelineStep } from '@/types'
+import { clockTime, fixed, mibValue, NO_DATA } from './format.ts'
+import { TIER_STYLE, toTier } from './tier.ts'
 
 export const STATUS_STYLE: Record<IncidentStatus, { label: string }> = {
   open: { label: 'Open' },
@@ -15,4 +17,338 @@ export function explanationFallback(incident: Incident): string {
   if (incident.status === 'open') return 'The explanation is written after the incident closes.'
   if (incident.status === 'awaiting_explanation') return 'The incident has ended. Waiting for the explanation.'
   return 'No explanation was recorded.'
+}
+
+// ---- The explanation text (shared by IncidentDetail and LatestIncidentCard) ----
+
+export interface ExplanationParts {
+  what: string
+  cause: string
+  next: string
+}
+
+// The explainer writes three labelled lines: "What happened: ...", "Likely cause: ..." and
+// "Next step: ...". The server turns the stored "\n" into line breaks; a literal "\n" is accepted
+// too. Returns null when any of the three is missing, and the page then shows the text whole.
+export function parseExplanation(text: string | null | undefined): ExplanationParts | null {
+  if (!text) return null
+  const body = text.replace(/\\n/g, '\n')
+  const find = (label: string) => {
+    const match = body.match(new RegExp(`^\\s*${label}:\\s*(.+)$`, 'im'))
+    return match ? match[1].trim() : null
+  }
+  const what = find('What happened')
+  const cause = find('Likely cause')
+  const next = find('Next step')
+  return what && cause && next ? { what, cause, next } : null
+}
+
+// The action of an incident in words. Unknown values are shown as they are; missing ones as "No data".
+const ACTION_TEXT: Record<string, string> = {
+  notify: 'Notification only',
+  restart: 'Container restart',
+  rollback: 'Rollback to the previous image',
+}
+export function actionText(action: string | null | undefined): string {
+  if (!action) return 'No data'
+  return ACTION_TEXT[action] ?? action
+}
+
+// ---- The outcome chip (shared by LatestIncidentCard and the incident page head) ----
+
+export type OutcomeTone = 'ok' | 'bad' | 'pending' | 'muted'
+export interface Outcome {
+  text: string
+  tone: OutcomeTone
+}
+
+const MINUTE_MS = 60000
+
+// The outcome of an incident in a few words, built only from the timeline steps the server
+// returned (GET /api/incidents/timeline). timeline is null when there is none (a low incident has
+// no open record, so its timeline is a 404) or it did not load.
+// - An action that ran: "Restarted" or "Rolled back"; one that did not succeed: "Action failed".
+// - An action that was skipped, rejected or expired: the server's title, such as "Skipped, cooldown".
+// - Open with a planned restart or rollback and no action yet: "Waiting for approval". The action
+//   row is written only when n8n has finished, so a running action cannot be told apart from one
+//   still waiting; the project with a model asks on Telegram before every action.
+// - Closed with no action: "Back to normal in N min", from the first flagged minute to the close.
+// - Anything else: "Open" while open, otherwise "No data".
+export function outcomeOf(incident: Pick<Incident, 'status' | 'action'>, timeline: Pick<IncidentTimeline, 'steps'> | null): Outcome {
+  const open = incident.status === 'open'
+  const steps: TimelineStep[] = Array.isArray(timeline?.steps) ? timeline.steps : []
+  const actions = steps.filter(s => s.kind === 'action')
+  const last = actions[actions.length - 1]
+  if (last) {
+    if (last.family === 'worked') return { text: /rolled back/i.test(last.detail) ? 'Rolled back' : 'Restarted', tone: 'ok' }
+    if (last.family === 'failed') return { text: 'Action failed', tone: 'bad' }
+    return { text: last.title, tone: 'muted' }
+  }
+  if (open) {
+    if (timeline && (incident.action === 'restart' || incident.action === 'rollback')) return { text: 'Waiting for approval', tone: 'pending' }
+    return { text: 'Open', tone: 'pending' }
+  }
+  const first = steps.find(s => s.kind === 'first_flag' && s.time !== null)
+  const closed = steps.find(s => s.kind === 'incident_closed' && s.time !== null)
+  if (first && closed && (closed.time as number) >= (first.time as number)) {
+    return { text: `Back to normal in ${Math.round(((closed.time as number) - (first.time as number)) / MINUTE_MS)} min`, tone: 'ok' }
+  }
+  return { text: 'No data', tone: 'muted' }
+}
+
+// ---- The incident page timeline (8 Dec redesign) ----
+
+export type RowState = 'past' | 'now' | 'next'
+
+// One line of the timeline as the page draws it. time is the stored time of the step, or null.
+// timeText is what the time column shows: "14:06", "not recorded", "Now" or "Next" (an empty text in
+// plain mode for a step with no time). kind is the server's step kind, or one made here.
+export interface DisplayRow {
+  key: string
+  kind: string
+  time: number | null
+  timeText: string
+  title: string
+  detail: string
+  family: TimelineFamily
+  muted: boolean
+  state: RowState
+}
+
+export interface DisplayOptions {
+  // The incident is still open.
+  open: boolean
+  // The tier and deployment flag of the timeline itself (not read from the step's sentence).
+  tier: string | null | undefined
+  deployment: boolean | null | undefined
+  // The planned action of the incident: notify, restart or rollback.
+  action: string | null | undefined
+  // Plain mode is the Exhibition screen: only the rollback relabel, no extra steps and no
+  // "not recorded" labels, because its time column is too narrow for them.
+  plain?: boolean
+}
+
+export const NOT_RECORDED = 'not recorded'
+
+// Action titles that mean someone was asked on Telegram. Skips and automatic runs never asked.
+const ASKED_TITLES = ['Approved', 'Rejected', 'Expired', 'Skipped, incident already closed']
+const ASKED_DETAIL = 'The time the question was sent is not stored, so no time is shown.'
+const WAITING_DETAIL = 'The request is on Telegram. The result is stored when the action finishes, so a running action looks the same.'
+
+// Why a rollback was not needed, from the timeline's own tier and deployment fields.
+export function rollbackReason(tier: string | null | undefined, deployment: boolean | null | undefined): string | null {
+  const reasons: string[] = []
+  // An unknown tier is not evidence that the rule did not apply.
+  if (tier != null && tier !== 'high') reasons.push(`The incident was ${tier} tier.`)
+  if (!deployment) reasons.push('There was no real deployment in the last 15 minutes.')
+  return reasons.length ? reasons.join(' ') : null
+}
+
+function timeTextOf(time: number | null, plain: boolean | undefined): string {
+  if (time !== null) return clockTime(time)
+  return plain ? '' : NOT_RECORDED
+}
+
+function pastRow(step: TimelineStep, index: number, plain: boolean | undefined): DisplayRow {
+  return {
+    key: `${index}-${step.kind}`,
+    kind: step.kind,
+    time: step.time,
+    timeText: timeTextOf(step.time, plain),
+    title: step.title,
+    detail: step.detail,
+    family: step.family,
+    muted: step.family === 'not_run',
+    state: 'past',
+  }
+}
+
+// The steps of an incident as display rows, oldest first (the server's order).
+// - rollback_not_run: hidden while the incident is open. Otherwise, when the rule did not apply (not
+//   a high tier, or no deployment) it reads "Rollback not needed" with the reason. It stays
+//   "Rollback not run" only when both conditions held and no rollback was recorded.
+// - An "Asked on Telegram" row, with no time, goes before the first action only when that action is
+//   Approved, Rejected, Expired or "Skipped, incident already closed" (someone was asked). While the incident is open with a planned restart or
+//   rollback and no action yet, the same slot is the "Now" row "Waiting for approval", followed by
+//   "Next" rows. The action row is written only when n8n has finished, so a running action cannot
+//   be told from one still waiting and both read "Waiting for approval".
+// - A past step with no stored time shows "not recorded"; a time is never made up.
+export function displaySteps(steps: TimelineStep[] | null | undefined, opts: DisplayOptions): DisplayRow[] {
+  const list = Array.isArray(steps) ? steps : []
+  const rows: DisplayRow[] = []
+  const firstAction = list.findIndex(s => s.kind === 'action')
+  list.forEach((step, i) => {
+    if (step.kind === 'rollback_not_run') {
+      if (opts.open) return
+      const reason = rollbackReason(opts.tier, opts.deployment)
+      const row = pastRow(step, i, opts.plain)
+      if (reason) {
+        row.title = 'Rollback not needed'
+        row.detail = `A rollback only follows a high-tier incident with a real CI deployment in the last 15 minutes. ${reason}`
+      }
+      rows.push(row)
+      return
+    }
+    if (!opts.plain && i === firstAction && ASKED_TITLES.includes(step.title)) {
+      rows.push({ key: 'asked', kind: 'asked', time: null, timeText: NOT_RECORDED, title: 'Asked on Telegram', detail: ASKED_DETAIL, family: 'info', muted: false, state: 'past' })
+    }
+    rows.push(pastRow(step, i, opts.plain))
+  })
+  if (opts.plain || !opts.open) return rows
+
+  const planned = opts.action === 'restart' || opts.action === 'rollback'
+  if (firstAction === -1 && planned) {
+    rows.push({ key: 'waiting', kind: 'asked', time: null, timeText: 'Now', title: 'Waiting for approval', detail: WAITING_DETAIL, family: 'info', muted: false, state: 'now' })
+    rows.push({
+      key: 'next-action',
+      kind: 'next_action',
+      time: null,
+      timeText: 'Next',
+      title: opts.action === 'rollback' ? 'Rollback' : 'Container restart',
+      detail: 'Runs only after it is approved.',
+      family: 'info',
+      muted: true,
+      state: 'next',
+    })
+  }
+  if (!list.some(s => s.kind === 'incident_closed')) {
+    rows.push({ key: 'next-normal', kind: 'next_normal', time: null, timeText: 'Next', title: 'Back to normal', detail: 'The incident closes after 4 quiet minutes.', family: 'info', muted: true, state: 'next' })
+  }
+  return rows
+}
+
+// ---- The "Show details" fold ----
+
+function minutesText(ms: number): string {
+  return `${Math.round(ms / MINUTE_MS)} min`
+}
+
+export interface DurationCards {
+  warnedAhead: string
+  waitingForApproval: string
+  backUp: string
+  firstFlagToRecovery: string
+}
+
+// The four duration cards, only from stored step times. A missing value reads "not recorded" when a
+// timeline exists and "No data" when it does not.
+export function durationCards(timeline: Pick<IncidentTimeline, 'steps'> | null | undefined): DurationCards {
+  if (!timeline || !Array.isArray(timeline.steps)) {
+    return { warnedAhead: NO_DATA, waitingForApproval: NO_DATA, backUp: NO_DATA, firstFlagToRecovery: NO_DATA }
+  }
+  const steps = timeline.steps
+  const timeOf = (kind: string): number | null => steps.find(s => s.kind === kind && s.time !== null)?.time ?? null
+  const warning = timeOf('early_warning')
+  const first = timeOf('first_flag')
+  const closed = timeOf('incident_closed')
+  const action = steps.find(s => s.kind === 'action')
+  const hasWarning = steps.some(s => s.kind === 'early_warning')
+  const up = action ? /Back up (\d+) s later/.exec(action.detail) : null
+  const down = action ? /Still down (\d+) s later/.exec(action.detail) : null
+  return {
+    warnedAhead: !hasWarning ? 'No early warning' : warning !== null && first !== null && first >= warning ? minutesText(first - warning) : NOT_RECORDED,
+    // remediation_action is written when the action has finished, so the time the question was sent is not stored.
+    waitingForApproval: NOT_RECORDED,
+    backUp: up ? `${up[1]} s` : down ? `Still down after ${down[1]} s` : NO_DATA,
+    firstFlagToRecovery: first !== null && closed !== null && closed >= first ? minutesText(closed - first) : NO_DATA,
+  }
+}
+
+export function firstFlaggedPoint(points: AnomalyPoint[] | null | undefined): AnomalyPoint | null {
+  return (points ?? []).find(p => p.is_anomaly === 1 && p.warmup !== 1) ?? null
+}
+
+type SignalName = 'cpu' | 'memory' | 'latency'
+
+function signalOf(value: string | null | undefined): SignalName | null {
+  const v = (value ?? '').toLowerCase()
+  if (v.startsWith('mem')) return 'memory'
+  if (v.startsWith('lat')) return 'latency'
+  if (v.startsWith('cpu')) return 'cpu'
+  return null
+}
+
+const SIGNAL_NAME: Record<SignalName, string> = { cpu: 'CPU', memory: 'Memory', latency: 'Latency' }
+
+// A signal value with its unit: memory in MiB (memory_mb is already MiB), latency in ms, CPU as a
+// share of one core.
+export function signalValueText(point: AnomalyPoint | null | undefined, signal: SignalName): string {
+  if (!point) return NO_DATA
+  if (signal === 'memory') return mibValue(point.memory_mb)
+  if (signal === 'latency') return typeof point.latency_ms === 'number' ? `${point.latency_ms.toFixed(1)} ms` : NO_DATA
+  return typeof point.cpu_rate === 'number' ? `${(point.cpu_rate * 100).toFixed(1)}% of a core` : NO_DATA
+}
+
+export interface Fact {
+  label: string
+  value: string
+}
+
+// The definition list of the fold. Values come only from the incident and the timeline.
+export function incidentFacts(incident: Incident, timeline: IncidentTimeline | null | undefined): Fact[] {
+  const point = firstFlaggedPoint(timeline?.points)
+  const main = signalOf(point?.signal) ?? signalOf(incident.signal)
+  const tier = toTier(incident.tier)
+  const tierText = tier === 'none' ? '' : `, ${TIER_STYLE[tier].label.toLowerCase()} tier`
+  const peak = incident.peakScore === null || incident.peakScore === undefined ? NO_DATA : `peak ${fixed(incident.peakScore)}`
+  const threshold = typeof point?.threshold === 'number' ? `, flag threshold ${fixed(point.threshold)}` : ''
+  const others = point
+    ? (['memory', 'latency', 'cpu'] as const)
+        .filter(s => s !== main)
+        .map(s => ({ name: SIGNAL_NAME[s], text: signalValueText(point, s) }))
+        .filter(o => o.text !== NO_DATA)
+        .map(o => `${o.name} ${o.text}`)
+    : []
+  const check = timeline?.steps.find(s => s.kind === 'explanation')
+  return [
+    { label: 'Anomaly score', value: peak === NO_DATA ? NO_DATA : `${peak}${threshold}${tierText}` },
+    { label: 'Main signal', value: main && point ? `${SIGNAL_NAME[main]} ${signalValueText(point, main)}` : main ? SIGNAL_NAME[main] : NO_DATA },
+    // The API does not return a normal value yet.
+    { label: 'Normal value', value: NO_DATA },
+    { label: 'Other signals', value: others.length ? others.join(', ') : NO_DATA },
+    { label: 'Deployment', value: incident.deployment ? 'Yes' : 'No' },
+    { label: 'Explanation check', value: check?.detail || NO_DATA },
+    { label: 'Model', value: point?.model || NO_DATA },
+  ]
+}
+
+// ---- The memory chart ----
+
+// The memory limit of a project in MiB: the sum of its containers' limits, only when every
+// container has a numeric limit. Otherwise null (no limit set).
+export function memoryLimitMib(projects: Pick<ProjectRow, 'key' | 'containers'>[] | null | undefined, job: string | null | undefined): number | null {
+  const project = (projects ?? []).find(p => p.key === job)
+  if (!project || !Array.isArray(project.containers) || project.containers.length === 0) return null
+  let total = 0
+  for (const c of project.containers) {
+    if (typeof c.limitBytes !== 'number' || !Number.isFinite(c.limitBytes) || c.limitBytes <= 0) return null
+    total += c.limitBytes
+  }
+  return total / 1024 ** 2
+}
+
+export const MIN_MEMORY_SPAN = 20
+
+// The y range of the memory chart in MiB. With a limit the axis runs from 0 up to the limit, so the
+// headroom is honest. Without one it follows the data but never spans less than 20 MiB, so a small
+// change does not look like a spike. Returns null when there are no values.
+export function memoryRange(values: number[], limit: number | null): { min: number, max: number } | null {
+  const v = values.filter(x => Number.isFinite(x))
+  if (v.length === 0) return null
+  const lo = Math.min(...v)
+  const hi = Math.max(...v)
+  if (limit !== null && limit > 0) return { min: 0, max: Math.max(hi, limit) * 1.05 }
+  const span = Math.max(hi - lo, MIN_MEMORY_SPAN)
+  const middle = (hi + lo) / 2
+  const min = Math.max(0, middle - span / 2)
+  return { min, max: min + span }
+}
+
+// Vertical marks sit at two heights when they are close together, so their labels never overlap.
+export function markHeights(times: number[], closeMs = 6 * MINUTE_MS): number[] {
+  const heights: number[] = []
+  times.forEach((t, i) => {
+    heights.push(i > 0 && Math.abs(times[i - 1] - t) < closeMs ? 1 - heights[i - 1] : 0)
+  })
+  return heights
 }
