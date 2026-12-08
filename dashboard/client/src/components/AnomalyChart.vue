@@ -173,12 +173,18 @@ function updateRestartLabels() {
       const right = Number(instance.convertToPixel({ xAxisIndex: 0 }, min + (span * drawn.end) / 100))
       if (labelMeasure && Number.isFinite(left) && Number.isFinite(right)) {
         labelMeasure.font = `${sizes.value.text}px ${RESTART_LABEL_FAMILY}`
-        const room = Math.ceil(labelMeasure.measureText(RESTART_NAME).width) + RESTART_LABEL_GAP_PX
+        const textWidth = Math.ceil(labelMeasure.measureText(RESTART_NAME).width)
+        const room = textWidth + RESTART_LABEL_GAP_PX
+        const half = textWidth / 2
+        const canvasWidth = box.value.clientWidth
         let previous = Number.NEGATIVE_INFINITY
         for (const t of times) {
           const x = Number(instance.convertToPixel({ xAxisIndex: 0 }, t))
           // A line outside the visible window is not drawn, so it takes no room.
           if (!Number.isFinite(x) || x < left || x > right) continue
+          // The large chart centres the label above the line, so a label that would run past
+          // either canvas edge is left out instead of being clipped.
+          if (large.value && (x + half > canvasWidth || x - half < 0)) continue
           if (x - previous >= room) {
             next.add(t)
             previous = x
@@ -238,7 +244,7 @@ const option = computed(() => {
   return {
     animation: false,
     // The bottom leaves room for the two-line time labels and the slider.
-    grid: { left: z.gridLeft, right: GRID_RIGHT, top: gridTop.value, bottom: (props.compact ? 32 : 80) + (large.value ? 14 : 0) },
+    grid: { left: z.gridLeft, right: GRID_RIGHT, top: gridTop.value + (large.value ? 30 : 0), bottom: (props.compact ? 32 : 80) + (large.value ? 14 : 0) },
     legend: {
       top: 0,
       itemWidth: z.iconWidth,
@@ -413,7 +419,7 @@ const option = computed(() => {
           symbol: 'none',
           animation: false,
           lineStyle: { color: c.primary, type: 'dashed', width: z.guide },
-          label: { show: true, formatter: RESTART_NAME, color: c.primary, fontSize: z.text, fontFamily: RESTART_LABEL_FAMILY, position: 'insideEndTop' },
+          label: { show: true, formatter: RESTART_NAME, color: c.primary, fontSize: z.text, fontFamily: RESTART_LABEL_FAMILY, position: large.value ? 'end' : 'insideEndTop' },
           // A line gets its label only when there is room for it (see updateRestartLabels).
           data: restarts.value.map(t => ({ xAxis: t, label: { show: labelled.value.has(t) } })),
         },

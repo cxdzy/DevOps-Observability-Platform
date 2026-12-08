@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import type { IncidentTimeline, TimelineKind, TimelineStep } from '@/types'
+import type { IncidentTimeline } from '@/types'
+import type { DisplayRow } from '@/lib/incident'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ChartLoadError from '@/components/ChartLoadError.vue'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/composables/useApi'
 import { clockTime } from '@/lib/format'
+import { displaySteps } from '@/lib/incident'
 import type { Tier } from '@/lib/tier'
 import { TIER_SHAPE, TIER_STYLE, toTier } from '@/lib/tier'
 
@@ -23,9 +25,38 @@ const AnomalyChart = defineAsyncComponent({
 // chart. Its sizes are multiples of --u when an ancestor sets it (one design pixel there), and plain
 // pixels otherwise. readonly draws the steps as plain list items instead of buttons, with no
 // selection. Both are off by default, which leaves the timeline exactly as it was.
-const props = defineProps<{ start: number, job: string, tier?: string | null, size?: 'normal' | 'large', readonly?: boolean }>()
+//
+// The incident page fetches the timeline once and passes it in with data and status (loading,
+// missing, failed or ready), so the page and this list share one request; Try again is then sent
+// to the page as a retry event. Without status the component fetches by itself, as the Exhibition
+// screen needs. open is whether the incident is still open and action is its planned action; they
+// decide the Now and Next rows. chart false leaves the score chart out (the page shows it in its
+// details fold). minute is a minute selected elsewhere (a chart); pick reports a minute chosen here.
+// Vue turns an omitted optional boolean prop into false, so chart defaults to true and open defaults
+// to undefined (unknown), which keeps the no-close-step rule below.
+const props = withDefaults(defineProps<{
+  start: number
+  job: string
+  tier?: string | null
+  size?: 'normal' | 'large'
+  readonly?: boolean
+  data?: IncidentTimeline | null
+  status?: 'loading' | 'missing' | 'failed' | 'ready'
+  open?: boolean | undefined
+  action?: string | null
+  chart?: boolean
+  minute?: number | null
+}>(), {
+  chart: true,
+  open: undefined,
+})
+const emit = defineEmits<{ retry: [], pick: [minute: number] }>()
+const external = computed(() => props.status !== undefined)
+// The Exhibition path adds nothing to the steps except the rollback relabel.
+const plain = computed(() => !!props.readonly || props.size === 'large')
+const showChart = computed(() => props.chart !== false)
 // A step is a button only when it has a time and the timeline is not read-only.
-const isButton = (step: TimelineStep) => step.time !== null && !props.readonly
+const isButton = (step: DisplayRow) => step.time !== null && !props.readonly
 
 // The timeline starts from the open-incident record, which the explainer writes only for medium
 // and high incidents (OPEN_MIN_TIER), so a low incident never has one.
@@ -34,10 +65,13 @@ const missingText = computed(() =>
     ? 'No timeline for low-tier incidents. It is built from the open-incident record, which is kept only for medium and high incidents.'
     : 'No timeline for this incident. It is built from the open-incident record, which is kept only for medium and high incidents, and none was found for this start time.')
 
-const timeline = ref<IncidentTimeline | null>(null)
-const loading = ref(true)
+const ownTimeline = ref<IncidentTimeline | null>(null)
+const ownLoading = ref(true)
 // 'missing' is a 404: the incident is not in the stored data. 'failed' is any other failure.
-const problem = ref<'missing' | 'failed' | null>(null)
+const ownProblem = ref<'missing' | 'failed' | null>(null)
+const timeline = computed(() => (external.value ? (props.data ?? null) : ownTimeline.value))
+const loading = computed(() => (external.value ? props.status === 'loading' : ownLoading.value))
+const problem = computed(() => (external.value ? (props.status === 'missing' || props.status === 'failed' ? props.status : null) : ownProblem.value))
 // The step and the minute that are selected. They follow each other: a step selects the scored
 // minute nearest to it, and a minute selects the nearest step.
 const selected = ref<number | null>(null)
@@ -57,14 +91,15 @@ function clearRetry() {
 }
 
 async function load() {
+  if (external.value) return
   clearRetry()
   controller?.abort()
   const mine = ++sequence
   const current = new AbortController()
   controller = current
-  loading.value = true
-  problem.value = null
-  timeline.value = null
+  ownLoading.value = true
+  ownProblem.value = null
+  ownTimeline.value = null
   selected.value = null
   selectedMinute.value = null
   try {
@@ -73,27 +108,46 @@ async function load() {
       signal: current.signal,
     })
     if (mine !== sequence) return
-    timeline.value = data
+    ownTimeline.value = data
   }
   catch (error) {
     if (mine !== sequence) return
     const status = (error as { response?: { status?: number } }).response?.status
-    problem.value = status === 404 ? 'missing' : 'failed'
-    if (problem.value === 'failed' && props.readonly) retryTimer = setTimeout(load, RETRY_MS)
+    ownProblem.value = status === 404 ? 'missing' : 'failed'
+    if (ownProblem.value === 'failed' && props.readonly) retryTimer = setTimeout(load, RETRY_MS)
   }
   finally {
-    if (mine === sequence) loading.value = false
+    if (mine === sequence) ownLoading.value = false
   }
 }
 
 watch(() => [props.start, props.job], load, { immediate: true })
+// A new timeline from the page clears the selection, as a new load does.
+watch(() => props.data, () => {
+  if (!external.value) return
+  selected.value = null
+  selectedMinute.value = null
+})
+function retry() {
+  if (external.value) emit('retry')
+  else void load()
+}
 onBeforeUnmount(() => {
   sequence++
   clearRetry()
   controller?.abort()
 })
 
-const steps = computed(() => timeline.value?.steps ?? [])
+const rawSteps = computed(() => timeline.value?.steps ?? [])
+// An incident is open until the server has a closing or explanation step for it, unless the page says.
+const isOpen = computed(() => props.open ?? !rawSteps.value.some(s => s.kind === 'incident_closed' || s.kind === 'explanation'))
+const steps = computed(() => displaySteps(rawSteps.value, {
+  open: isOpen.value,
+  tier: timeline.value?.tier,
+  deployment: timeline.value?.deployment,
+  action: props.action ?? null,
+  plain: plain.value,
+}))
 
 // ---- Fit for the exhibition card (size large and readonly only) ----
 // The exhibition stage is a fixed 1920 x 1080 design, so the room for the steps is a known number
@@ -114,7 +168,7 @@ const FIT_CHART = 240
 const FIT_FIXED = 98 + FIT_CHART
 const FIT_ROW = 102
 const FIT_ROWS_PER_COLUMN = Math.floor((FIT_CARD - FIT_FIXED) / FIT_ROW)
-const SHORT_KINDS: TimelineKind[] = ['first_flag', 'action', 'incident_closed', 'explanation']
+const SHORT_KINDS: string[] = ['first_flag', 'action', 'incident_closed', 'explanation']
 const layout = computed(() => {
   const all = steps.value
   const capacity = FIT_ROWS_PER_COLUMN * 2
@@ -141,7 +195,7 @@ const layout = computed(() => {
 // later." (actionStep in dashboard/server/timeline.js). With the detail clamped to two lines that
 // sentence would be cut off, so the fitted card puts it first.
 const RESULT_AT_END = /^(.*?)\s*((?:Back up|Still down) [^.]*\.)$/
-function detailText(step: TimelineStep): string {
+function detailText(step: DisplayRow): string {
   if (!fit.value || step.kind !== 'action') return step.detail
   const match = step.detail.match(RESULT_AT_END)
   return match && match[1] ? `${match[2]} ${match[1]}` : step.detail
@@ -238,12 +292,27 @@ function nearestMinute(time: number): number | null {
 function pickStep(index: number) {
   const step = steps.value[index]
   selected.value = index
-  if (step?.time != null) selectedMinute.value = nearestMinute(step.time)
+  if (step?.time != null) {
+    selectedMinute.value = nearestMinute(step.time)
+    if (selectedMinute.value !== null) emit('pick', selectedMinute.value)
+  }
 }
+
+// A minute chosen on a chart outside this component selects the nearest step here.
+watch(() => props.minute, (time) => {
+  if (time == null || time === selectedMinute.value) return
+  selectedMinute.value = time
+  selectNearestStep(time)
+})
 
 function pickMinute(time: number) {
   if (props.readonly) return
   selectedMinute.value = time
+  emit('pick', time)
+  selectNearestStep(time)
+}
+
+function selectNearestStep(time: number) {
   let best = -1
   steps.value.forEach((s, i) => {
     if (s.time === null) return
@@ -261,13 +330,16 @@ const DASH = 'M3 6h6'
 
 // The flagged minute has its own tier; the opened incident has the incident's tier, which can be
 // higher than the tier of its first minute.
-function tierAt(step: TimelineStep): Tier {
+function tierAt(step: DisplayRow): Tier {
   if (step.kind === 'incident_open') return toTier(timeline.value?.tier)
   const point = points.value.find(p => p.time === step.time)
   return toTier(point?.tier ?? timeline.value?.tier)
 }
 
-function look(step: TimelineStep) {
+function look(step: DisplayRow) {
+  // A step that has not happened yet: dashed and grey. The one a person is needed for is solid.
+  if (step.state === 'next') return { color: 'var(--faint)', icon: DASH, filled: false, dashed: true, hatch: false }
+  if (step.state === 'now') return { color: 'var(--primary)', icon: DOT, filled: false, dashed: false, hatch: false }
   switch (step.family) {
     case 'warn': return { color: 'var(--warn)', icon: CHEVRON, filled: false, dashed: false, hatch: false }
     case 'flag': {
@@ -288,7 +360,7 @@ function look(step: TimelineStep) {
 
 const HATCH = 'repeating-linear-gradient(45deg, var(--faint) 0 1.5px, transparent 1.5px 4px)'
 
-function nodeStyle(step: TimelineStep) {
+function nodeStyle(step: DisplayRow) {
   const l = look(step)
   return {
     border: `1.5px ${l.dashed ? 'dashed' : 'solid'} ${l.color}`,
@@ -298,7 +370,7 @@ function nodeStyle(step: TimelineStep) {
   }
 }
 
-function iconStyle(step: TimelineStep) {
+function iconStyle(step: DisplayRow) {
   const l = look(step)
   return { fill: l.filled ? l.color : 'none', stroke: l.color }
 }
@@ -306,9 +378,14 @@ function iconStyle(step: TimelineStep) {
 // The accessible name of a step button: its time, title and detail, for example "23:26, Approved,
 // the service was restarted (approved on Telegram). Back up 60 s later." Steps without a time are
 // not buttons and read "After the incident" before their title instead.
-function stepName(step: TimelineStep): string {
+function whenName(step: DisplayRow): string {
+  if (step.time !== null) return clockTime(step.time)
+  if (step.state !== 'past') return step.timeText
+  return plain.value ? 'After the incident' : 'Time not recorded'
+}
+function stepName(step: DisplayRow): string {
   const detail = step.detail ? `, ${step.detail.charAt(0).toLowerCase()}${step.detail.slice(1)}` : ''
-  return `${step.time === null ? 'After the incident' : clockTime(step.time)}, ${step.title}${detail}`
+  return `${whenName(step)}, ${step.title}${detail}`
 }
 
 const hasChart = computed(() => points.value.length > 0)
@@ -319,7 +396,7 @@ const rangeText = computed(() => (timeline.value ? `${clockTime(timeline.value.f
   <section ref="rootEl" aria-label="Incident timeline" class="flex flex-col gap-3" :class="[size === 'large' ? 'tl-large' : '', fit ? 'tl-fit min-h-0 flex-1' : '']" :style="fit ? { '--tl-lines': String(detailLines) } : undefined">
     <div class="flex items-baseline justify-between gap-2">
       <h3 class="tl-body text-[13px] font-semibold">What happened, in order</h3>
-      <span v-if="timeline && steps.length && !readonly" class="tl-small text-xs text-muted-foreground">Select a step to find it on the chart</span>
+      <span v-if="timeline && steps.length && !readonly" class="tl-small text-xs text-muted-foreground">{{ showChart ? 'Select a step to find it on the chart' : 'Select a step to mark it on the charts' }}</span>
     </div>
 
     <div v-if="loading" class="flex flex-col gap-2" role="status" aria-label="Loading the timeline">
@@ -330,7 +407,7 @@ const rangeText = computed(() => (timeline.value ? `${clockTime(timeline.value.f
     <div v-else-if="problem === 'failed'" class="tl-body flex flex-col items-start gap-2 text-[13px]" role="alert">
       <p v-if="readonly" class="text-muted-foreground">Could not be loaded, retrying in 30 s</p>
       <p v-else class="text-muted-foreground">The timeline could not be loaded. InfluxDB did not answer.</p>
-      <Button v-if="!readonly" variant="outline" class="min-h-9 border-border bg-transparent px-3.5 text-[13px] dark:border-border dark:bg-transparent" @click="load">
+      <Button v-if="!readonly" variant="outline" class="min-h-9 border-border bg-transparent px-3.5 text-[13px] pointer-coarse:min-h-11 max-sm:min-h-11 dark:border-border dark:bg-transparent" @click="retry">
         Try again
       </Button>
     </div>
@@ -339,10 +416,10 @@ const rangeText = computed(() => (timeline.value ? `${clockTime(timeline.value.f
       {{ missingText }}
     </p>
 
-    <p v-else-if="timeline && steps.length === 0" class="tl-body text-[13px] text-muted-foreground">No steps were recorded for this incident.</p>
+    <p v-else-if="timeline && rawSteps.length === 0" class="tl-body text-[13px] text-muted-foreground">No steps were recorded for this incident.</p>
 
     <template v-else-if="timeline">
-      <div class="min-w-0">
+      <div v-if="showChart" class="min-w-0">
         <p class="tl-small mb-1 text-xs text-muted-foreground">Score around the incident, <span class="font-mono">{{ rangeText }}</span></p>
         <!-- The large chart fills this box, which sets its height; the normal chart sets its own. -->
         <div v-if="hasChart" class="tl-chart" :class="fit ? 'pointer-events-none' : ''" :style="fit ? { height: `calc(${chartHeight} * var(--tu))` } : undefined">
@@ -366,9 +443,13 @@ const rangeText = computed(() => (timeline.value ? `${clockTime(timeline.value.f
         :class="fit && layout.columns === 2 ? 'tl-cols' : ''"
         :style="fit && layout.columns === 2 ? { gridTemplateRows: `repeat(${gridRows}, auto)` } : undefined"
       >
-        <li v-for="(step, i) in shownSteps" :key="i" class="tl-row grid grid-cols-[44px_22px_minmax(0,1fr)] gap-x-2">
+        <li v-for="(step, i) in shownSteps" :key="i" class="tl-row grid gap-x-2" :class="size === 'large' ? 'grid-cols-[44px_22px_minmax(0,1fr)]' : 'grid-cols-[64px_22px_minmax(0,1fr)]'">
           <!-- The time is part of each step's accessible name below, so this column is hidden from it. -->
-          <span class="tl-time pt-[11px] text-right font-mono text-xs text-muted-foreground" aria-hidden="true">{{ step.time === null ? '' : clockTime(step.time) }}</span>
+          <span
+            class="tl-time pt-[11px] text-right font-mono text-xs"
+            :class="[step.state === 'now' ? 'font-semibold text-foreground' : 'text-muted-foreground', step.time === null && step.timeText.length > 5 ? 'leading-tight' : '']"
+            aria-hidden="true"
+          >{{ step.timeText }}</span>
           <span class="relative flex justify-center">
             <span
               v-if="hasLine(i)"
@@ -389,18 +470,17 @@ const rangeText = computed(() => (timeline.value ? `${clockTime(timeline.value.f
             :aria-label="isButton(step) ? stepName(step) : undefined"
             class="tl-body tl-step -mx-0.5 mt-0.5 mb-1.5 block w-full rounded-lg px-2.5 py-2 text-left text-[13px]"
             :class="[
-              isButton(step) ? 'cursor-pointer hover:bg-chip' : '',
+              isButton(step) ? 'cursor-pointer hover:bg-chip pointer-coarse:min-h-11 max-sm:min-h-11' : '',
               selected === i ? 'bg-navon ring-1 ring-navring hover:bg-navon' : '',
-              step.family === 'not_run' ? 'text-muted-foreground' : 'text-foreground',
+              step.muted ? 'text-muted-foreground' : 'text-foreground',
             ]"
             @click="isButton(step) ? pickStep(i) : undefined"
           >
             <span class="tl-head flex flex-wrap items-center gap-1.5">
-              <span v-if="step.time === null" class="sr-only">After the incident,</span>
+              <span v-if="step.time === null" class="sr-only">{{ whenName(step) }},</span>
               <!-- A read-only step is not a button, so its time is read out here instead. -->
               <span v-else-if="readonly" class="sr-only">{{ clockTime(step.time) }},</span>
               <span class="tl-title font-semibold" :title="fit ? step.title : undefined">{{ step.title }}</span>
-              <span v-if="!fit" class="tl-source rounded-[5px] bg-chip px-1.5 font-mono text-[11px] text-chipfg">{{ step.source }}</span>
             </span>
             <span class="tl-detail mt-0.5 block break-words text-muted-foreground">{{ detailText(step) }}</span>
           </component>
@@ -417,7 +497,6 @@ const rangeText = computed(() => (timeline.value ? `${clockTime(timeline.value.f
 .tl-large { --tu: var(--u, 1px); gap: calc(16 * var(--tu)); }
 .tl-large .tl-body { font-size: calc(24 * var(--tu)); line-height: 1.35; }
 .tl-large .tl-small { font-size: calc(20 * var(--tu)); }
-.tl-large .tl-source { font-size: calc(18 * var(--tu)); }
 .tl-large .tl-chart { height: calc(380 * var(--tu)); }
 .tl-large .tl-row { grid-template-columns: calc(76 * var(--tu)) calc(36 * var(--tu)) minmax(0, 1fr); column-gap: calc(14 * var(--tu)); }
 .tl-large .tl-time { font-size: calc(20 * var(--tu)); padding-top: calc(16 * var(--tu)); }

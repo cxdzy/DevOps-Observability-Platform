@@ -1,5 +1,6 @@
 import type { ContainerForecast } from '@/composables/useApi'
 import type { Incident, LatestAnomaly, NodeInfo, ProjectRow, ProjectStatus, ServicesInfo } from '@/types'
+import { mibFromBytes } from './format.ts'
 import { modelLabel, pickForecast } from './overviewProjects.ts'
 
 // View models for the fleet level parts of the Overview page. Pure functions: times stay raw and
@@ -134,6 +135,8 @@ export interface ProjectCardData {
   lastDeployEmpty: string
   rollback: { title: string, text: string, ready: boolean | null, mode: string }
   links: { incidents: string | null, pipeline: string }
+  // Text for the compact card, in MiB. line is "142 / 512 MiB", or "142 MiB" when no limit is set.
+  compact: { memoryLine: string, memoryNote: string, hasScore: boolean, noLimit: boolean }
 }
 
 export interface CardContext {
@@ -185,6 +188,7 @@ export function projectCardData(p: ProjectRow, ctx: CardContext): ProjectCardDat
     sub: percent !== null ? `from cAdvisor, ${Math.round(percent)}% of ${size(limitTotal)}` : 'from cAdvisor, no limit set',
   }
 
+  const compact = compactMemory(memTotal, limitTotal, percent)
   const up = containers.filter(c => c.up === true).length
   const restarts = containers.reduce((a, c) => a + (typeof c.restarts24h === 'number' ? c.restarts24h : 0), 0)
   const key = encodeURIComponent(p.key)
@@ -211,7 +215,17 @@ export function projectCardData(p: ProjectRow, ctx: CardContext): ProjectCardDat
     lastDeployEmpty: 'none detected yet',
     rollback: { title: ROLLBACK_TITLE[rb?.mode] ?? 'Rollback', text: sentence(rb?.text || 'No data'), ready: rb?.ready ?? null, mode: rb?.mode ?? '' },
     links: { incidents: watched ? '#incidents' : null, pipeline: `#pipeline?project=${key}` },
+    compact: { ...compact, hasScore: watched, noLimit: limitTotal === null },
   }
+}
+
+// The memory cell of the compact card. Used and limit are in MiB (binary), the note says how much
+// of the limit is used, or that no limit is set. Without a reading the line is "No data".
+export function compactMemory(used: number | null, limit: number | null, percent: number | null): { memoryLine: string, memoryNote: string } {
+  if (used === null) return { memoryLine: 'No data', memoryNote: limit === null ? 'no limit set' : '' }
+  if (limit === null || percent === null) return { memoryLine: mibFromBytes(used), memoryNote: 'no limit set' }
+  const usedNumber = mibFromBytes(used).replace(/ MiB$/, '')
+  return { memoryLine: `${usedNumber} / ${mibFromBytes(limit)}`, memoryNote: `${Math.round(percent)}% of limit` }
 }
 
 // The cards in display order: model projects first, then problems first, then by name.

@@ -168,6 +168,7 @@ const {
   incidentsFailed,
   pointsLoaded,
   incidentsLoaded,
+  refresh: refreshRange,
 } = useRangeData(hours, dataTabActive)
 const selectedMinute = ref<number | null>(null)
 const selectedIncident = ref<number | null>(null)
@@ -262,6 +263,7 @@ function openIncident(start: number) {
           :loading="loading"
           :failed="incidentsFailed"
           :loaded="incidentsLoaded"
+          :reload="refreshRange"
         />
       </div>
     </main>

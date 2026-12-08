@@ -7,6 +7,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import VChart from 'vue-echarts'
 import { useWheelScrollsPage } from '@/components/ResourceChart.vue'
+import { niceRange } from '@/lib/axis'
 import { LINE_ICON, MONO, useChartTheme, withAlpha } from '@/lib/chartTheme'
 import { clockTime, localDateTime } from '@/lib/format'
 
@@ -46,10 +47,11 @@ const finePointer = typeof window !== 'undefined' && window.matchMedia?.('(point
 
 type Metric = 'cpu' | 'memory' | 'latency'
 // cpu_rate is the share of one CPU core, shown in percent.
-const METRICS: Record<Metric, { label: string, note: string, unit: string, digits: number, value: (p: AnomalyPoint) => number | null }> = {
-  cpu: { label: 'CPU', note: 'CPU reported by the service', unit: '% of a core', digits: 1, value: p => (p.cpu_rate === null ? null : p.cpu_rate * 100) },
-  memory: { label: 'Memory', note: 'Memory reported by the service, used by the model', unit: 'MB', digits: 1, value: p => p.memory_mb },
-  latency: { label: 'Latency', note: 'Latency measured by the service', unit: 'ms', digits: 1, value: p => p.latency_ms },
+// minSpan is the smallest height of the y axis in the unit, so a small change does not look like a spike.
+const METRICS: Record<Metric, { label: string, series: string, note: string, unit: string, minSpan: number, digits: number, value: (p: AnomalyPoint) => number | null }> = {
+  cpu: { label: 'CPU', series: 'CPU (% of one core)', note: 'CPU reported by the service', unit: '% of a core', minSpan: 10, digits: 1, value: p => (p.cpu_rate === null ? null : p.cpu_rate * 100) },
+  memory: { label: 'Memory', series: 'Memory (MiB used)', note: 'Memory reported by the service', unit: 'MiB used', minSpan: 20, digits: 1, value: p => p.memory_mb },
+  latency: { label: 'Latency', series: 'Latency (ms)', note: 'Latency measured by the service', unit: 'ms', minSpan: 50, digits: 1, value: p => p.latency_ms },
 }
 const metric = ref<Metric>('memory')
 const current = computed(() => METRICS[metric.value])
@@ -72,6 +74,23 @@ function tooltip(params: unknown): string {
   return `${localDateTime(first.value[0])}<br>${current.value.label}: ${first.value[1].toFixed(current.value.digits)} ${current.value.unit}`
 }
 
+// The y range of the shown metric, with round ends and a round step. Real values are never cut: when
+// the data spans less than minSpan the range is widened around the middle of the data, and it never
+// goes below zero.
+const yRange = computed<{ min?: number, max?: number, interval?: number, decimals?: number }>(() => {
+  let lo = Infinity
+  let hi = -Infinity
+  for (const p of props.points) {
+    const v = current.value.value(p)
+    if (v === null || !Number.isFinite(v)) continue
+    if (v < lo) lo = v
+    if (v > hi) hi = v
+  }
+  if (lo > hi) return {}
+  const r = niceRange(lo, hi, current.value.minSpan)
+  return { min: r.min, max: r.max, interval: r.step, decimals: r.decimals }
+})
+
 const option = computed(() => {
   const c = palette.value
   void fontReady.value
@@ -83,7 +102,7 @@ const option = computed(() => {
     grid: { left: GRID_LEFT, right: GRID_RIGHT, top: 32, bottom: 72 },
     legend: {
       top: 0,
-      data: [{ name: m.label, icon: LINE_ICON, itemStyle: { color: c.chartline } }],
+      data: [{ name: m.series, icon: LINE_ICON, itemStyle: { color: c.chartline } }],
       textStyle: { color: c.muted, fontSize: 12 },
       inactiveColor: c.thresh,
       selectedMode: false,
@@ -145,13 +164,20 @@ const option = computed(() => {
     yAxis: {
       type: 'value',
       scale: true,
+      min: yRange.value.min,
+      max: yRange.value.max,
+      interval: yRange.value.interval,
+      name: m.unit,
+      nameLocation: 'end',
+      nameGap: 12,
+      nameTextStyle: { color: c.muted, fontFamily: MONO, fontSize: 11, align: 'left' },
       axisLine: { show: false },
       splitLine: { lineStyle: { color: c.grid, type: [3, 4] } },
-      axisLabel: axisText,
+      axisLabel: { ...axisText, formatter: (v: number) => v.toFixed(yRange.value.decimals ?? 0) },
     },
     series: [
       {
-        name: m.label,
+        name: m.series,
         type: 'line',
         data: props.points.map(p => [p.time, m.value(p)]),
         sampling: 'lttb',
@@ -268,7 +294,7 @@ useWheelScrollsPage(box)
     <div class="flex flex-wrap items-center justify-between gap-2.5">
       <div>
         <h2 class="font-mono text-[15px] font-semibold">sample-service</h2>
-        <p class="text-xs text-muted-foreground">{{ current.label }}, last 6 hours</p>
+        <p class="text-xs text-muted-foreground">{{ current.series }}, last 6 hours</p>
         <p class="text-xs text-muted-foreground">{{ current.note }}</p>
       </div>
       <div role="group" aria-label="Metric" class="flex gap-0.5 rounded-lg bg-chip p-[3px]">
@@ -276,7 +302,7 @@ useWheelScrollsPage(box)
           v-for="(m, key) in METRICS"
           :key="key"
           type="button"
-          class="min-h-9 rounded-md px-3 text-[13px] md:min-h-8"
+          class="min-h-9 rounded-md px-3 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring pointer-coarse:min-h-11 max-sm:min-h-11"
           :class="metric === key ? 'bg-card font-medium text-foreground ring-1 ring-border' : 'text-muted-foreground hover:text-foreground'"
           :aria-pressed="metric === key"
           @click="metric = key"
@@ -289,7 +315,7 @@ useWheelScrollsPage(box)
       <span class="font-mono text-2xl font-medium">{{ latest === null ? 'No data' : latest.toFixed(current.digits) }}</span>
       <span v-if="latest !== null" class="text-xs text-muted-foreground">{{ current.unit }}, latest minute</span>
     </div>
-    <div ref="box" class="h-[260px] w-full" role="img" :aria-label="`sample-service ${current.label.toLowerCase()} over the last 6 hours`">
+    <div ref="box" class="h-[260px] w-full" role="img" :aria-label="`sample-service ${current.series}, last 6 hours`">
       <VChart ref="chart" class="size-full" :option="option" autoresize @datazoom="onDataZoom" @finished="emitWindow" />
     </div>
   </div>

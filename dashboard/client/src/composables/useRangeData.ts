@@ -51,5 +51,5 @@ export function useRangeData(hours: Ref<number>, active: Ref<boolean>) {
     refresh()
   })
 
-  return { points, incidents, loading, pointsFailed, incidentsFailed, pointsLoaded, incidentsLoaded }
+  return { points, incidents, loading, pointsFailed, incidentsFailed, pointsLoaded, incidentsLoaded, refresh }
 }

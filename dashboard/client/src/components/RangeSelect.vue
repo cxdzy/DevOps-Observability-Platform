@@ -16,7 +16,7 @@ const OPTIONS = [
       v-for="o in OPTIONS"
       :key="o.hours"
       type="button"
-      class="min-h-9 rounded-md px-3 text-[13px] md:min-h-8"
+      class="min-h-9 rounded-md px-3 text-[13px] pointer-coarse:min-h-11 md:min-h-8 md:pointer-coarse:min-h-11"
       :class="hours === o.hours ? 'bg-card font-medium text-foreground ring-1 ring-border' : 'text-muted-foreground hover:text-foreground'"
       :aria-pressed="hours === o.hours"
       :title="o.title"

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import OverviewStatusIcon from '@/components/OverviewStatusIcon.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
 import { useAuth } from '@/composables/useAuth'
+import { useOverviewStatus } from '@/composables/useOverviewStatus'
 import { isToggleShortcut, useSidebar } from '@/composables/useSidebar'
 
 const props = defineProps<{
@@ -14,6 +16,15 @@ const props = defineProps<{
 }>()
 
 const { me, logout } = useAuth()
+
+// The one Overview status, shared with the Overview page; null until it has been published.
+const overview = useOverviewStatus()
+const STATUS_CLASS = {
+  ok: 'bg-okbg text-ok',
+  attention: 'bg-tier-medium-bg text-tier-medium-fg',
+  incident: 'bg-tier-high-bg text-tier-high-fg',
+  unknown: 'bg-chip text-chipfg',
+} as const
 
 // Only the views that exist today, in their sidebar groups. Icons are 24 by 24 stroke paths.
 const ALL_NAV = [
@@ -173,17 +184,18 @@ onUnmounted(hideTip)
       <span class="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground" aria-hidden="true">
         <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>
       </span>
-      <span class="flex min-w-0 flex-col leading-tight md:whitespace-nowrap" :class="rail && 'md:hidden'">
-        <span class="font-semibold">Observability</span>
-        <span class="truncate text-xs text-muted-foreground">Predictive monitoring</span>
+      <span class="flex min-w-0 flex-1 flex-col leading-tight md:flex-none md:whitespace-nowrap" :class="rail && 'md:hidden'">
+        <span class="truncate font-semibold">Observability</span>
+        <span class="truncate text-xs text-muted-foreground max-md:hidden">Predictive monitoring</span>
+        <!-- Phone only: the role badge takes the subtitle's place so the title keeps its room. -->
+        <span class="mt-0.5 w-fit max-w-full truncate rounded-md bg-chip px-2 py-px text-xs font-medium text-chipfg md:hidden">{{ roleLabel }}</span>
       </span>
       <!-- Phone only: the user card and the top bar toggle are hidden there. -->
-      <div class="ml-auto flex items-center gap-2 md:hidden">
-        <span class="rounded-md bg-chip px-2 py-px text-xs font-medium text-chipfg">{{ roleLabel }}</span>
-        <ThemeToggle class="size-11 bg-card" />
+      <div class="ml-auto flex shrink-0 items-center gap-2 md:hidden">
+        <ThemeToggle class="size-11 shrink-0 bg-card" />
         <a
           href="#account"
-          class="flex size-11 items-center justify-center rounded-lg border border-border no-underline"
+          class="flex size-11 shrink-0 items-center justify-center rounded-lg border border-border no-underline"
           :class="current === 'account' ? 'bg-navon text-navonfg ring-1 ring-navring' : 'bg-card text-foreground hover:bg-chip'"
           :aria-current="current === 'account' ? 'page' : undefined"
           aria-label="Account"
@@ -238,12 +250,12 @@ onUnmounted(hideTip)
           v-for="item in group.items"
           :key="item.id"
           :href="`#${item.id}`"
-          class="relative flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 no-underline max-md:[--focus-offset:-2px] md:min-h-0 md:whitespace-nowrap"
+          class="relative flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 no-underline max-md:[--focus-offset:-2px] md:min-h-0 md:pointer-coarse:min-h-11 md:whitespace-nowrap"
           :class="[
             current === item.id
               ? 'bg-navon font-medium text-navonfg ring-1 ring-navring'
               : 'text-muted-foreground hover:bg-card hover:text-foreground',
-            rail && 'md:size-10 md:justify-center md:p-0',
+            rail && 'md:size-10 md:pointer-coarse:size-11 md:justify-center md:p-0',
           ]"
           :aria-current="current === item.id ? 'page' : undefined"
           :aria-label="rail ? itemName(item.id, item.label) : undefined"
@@ -289,11 +301,29 @@ onUnmounted(hideTip)
       </div>
     </nav>
 
+    <!-- The one status, the same as the Overview title chip and Status card. Hidden until known. -->
+    <a
+      v-if="overview"
+      :href="overview.link?.href ?? '#overview'"
+      class="flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium whitespace-nowrap no-underline pointer-coarse:min-h-11 max-sm:min-h-11"
+      :class="[STATUS_CLASS[overview.tone], current === 'overview' && 'max-md:hidden', rail && 'md:size-10 md:min-h-0 md:justify-center md:p-0 md:pointer-coarse:size-11']"
+      :aria-label="rail ? `Status: ${overview.chip}. ${overview.reason}` : undefined"
+      :title="overview.reason"
+      @mouseenter="tipHover($event, `Status: ${overview.chip}`)"
+      @mouseleave="tipLeave"
+      @focus="tipFocus($event, `Status: ${overview.chip}`)"
+      @blur="hideTip"
+      @click="hideTip"
+    >
+      <OverviewStatusIcon :tone="overview.tone" />
+      <template v-if="!rail">{{ overview.chip }}</template>
+    </a>
+
     <!-- Opens the full-screen exhibition view. Dashed, so it reads as a mode and not as a page. -->
     <a
       href="#exhibition"
-      class="mt-auto hidden min-h-9 items-center gap-2.5 rounded-lg border border-dashed border-input px-2.5 py-2 text-[13px] whitespace-nowrap text-foreground no-underline hover:bg-card md:flex"
-      :class="rail && 'md:size-10 md:min-h-0 md:justify-center md:p-0'"
+      class="mt-auto hidden min-h-9 items-center gap-2.5 rounded-lg border border-dashed pointer-coarse:min-h-11 border-input px-2.5 py-2 text-[13px] whitespace-nowrap text-foreground no-underline hover:bg-card md:flex"
+      :class="rail && 'md:size-10 md:min-h-0 md:justify-center md:p-0 md:pointer-coarse:size-11'"
       :aria-label="rail ? 'Exhibition mode' : undefined"
       @mouseenter="tipHover($event, 'Exhibition mode')"
       @mouseleave="tipLeave"
@@ -309,7 +339,7 @@ onUnmounted(hideTip)
     <div v-if="me && rail" class="hidden flex-col items-center gap-1.5 md:flex">
       <a
         href="#account"
-        class="flex size-10 items-center justify-center rounded-lg no-underline"
+        class="flex size-10 items-center justify-center rounded-lg pointer-coarse:size-11 no-underline"
         :class="current === 'account' ? 'bg-navon ring-1 ring-navring' : 'hover:bg-card'"
         :aria-current="current === 'account' ? 'page' : undefined"
         :aria-label="`Account, signed in as ${me.email}, ${roleLabel}`"
@@ -323,7 +353,7 @@ onUnmounted(hideTip)
       </a>
       <button
         type="button"
-        class="flex size-10 items-center justify-center rounded-lg text-muted-foreground hover:bg-card hover:text-foreground disabled:opacity-50"
+        class="flex size-10 items-center justify-center rounded-lg pointer-coarse:size-11 text-muted-foreground hover:bg-card hover:text-foreground disabled:opacity-50"
         aria-label="Log out"
         :disabled="leaving"
         @click="hideTip(); signOut()"
@@ -355,7 +385,7 @@ onUnmounted(hideTip)
       </a>
       <button
         type="button"
-        class="ml-auto shrink-0 rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-chip hover:text-foreground disabled:opacity-50"
+        class="ml-auto shrink-0 rounded-md px-2 py-1.5 text-xs text-muted-foreground pointer-coarse:min-h-11 max-sm:min-h-11 hover:bg-chip hover:text-foreground disabled:opacity-50"
         :disabled="leaving"
         @click="signOut"
       >

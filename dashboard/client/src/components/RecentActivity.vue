@@ -33,11 +33,16 @@ watch(
 
 const selected = computed(() => props.options.find(o => o.value === filter.value))
 const visible = computed(() => filterRows(props.rows, filter.value).slice(0, MAX_ROWS))
-const empty = computed(() =>
-  filter.value === 'all'
-    ? emptyText(null, 0)
-    : emptyText({ name: selected.value?.label ?? filter.value }, props.restartsByProject[filter.value] ?? 0),
-)
+const EMPTY_LINE = 'no deploys in 7 days, no restarts in 24 hours'
+// With restarts in the last 24 hours the text from emptyText says how many; otherwise the plain line.
+const empty = computed(() => {
+  if (filter.value === 'all') {
+    const total = Object.values(props.restartsByProject).reduce((sum, n) => sum + (Number.isFinite(n) ? n : 0), 0)
+    return total > 0 ? `no deploys in 7 days, restarts in the last 24 hours: ${total}` : EMPTY_LINE
+  }
+  const restarts = props.restartsByProject[filter.value] ?? 0
+  return restarts > 0 ? emptyText({ name: selected.value?.label ?? filter.value }, restarts) : EMPTY_LINE
+})
 
 const buttons = ref<HTMLButtonElement[]>([])
 
@@ -69,7 +74,7 @@ const CHIP_LABEL: Record<string, string> = { deployment: 'Deploy', detected: 'De
   <section aria-labelledby="activity-title" class="flex flex-col gap-3 rounded-xl border border-border px-[18px] py-4">
     <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
       <h2 id="activity-title" class="text-[15px] font-semibold">Recent activity</h2>
-      <a href="#incidents" class="rounded text-[13px] text-muted-foreground underline underline-offset-3 hover:text-foreground pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center">View incidents</a>
+      <a href="#incidents" class="rounded text-[13px] text-muted-foreground underline underline-offset-3 hover:text-foreground pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center max-sm:inline-flex max-sm:min-h-11 max-sm:items-center">View incidents</a>
     </div>
 
     <div
@@ -86,7 +91,7 @@ const CHIP_LABEL: Record<string, string> = { deployment: 'Deploy', detected: 'De
         role="radio"
         :aria-checked="filter === option.value"
         :tabindex="filter === option.value ? 0 : -1"
-        class="min-w-0 max-w-full truncate rounded-md px-2.5 py-1 text-[13px] pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+        class="min-w-0 max-w-full truncate rounded-md px-2.5 py-1 text-[13px] pointer-coarse:min-h-11 max-sm:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
         :class="filter === option.value ? 'bg-background font-medium text-foreground ring-1 ring-border' : 'text-chipfg hover:text-foreground'"
         @click="choose(index)"
         @keydown="onKey($event, index)"

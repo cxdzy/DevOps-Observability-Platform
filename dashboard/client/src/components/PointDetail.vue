@@ -29,10 +29,10 @@ const next = computed(() => {
 const SIGNAL_NAME: Record<string, string> = { cpu: 'CPU', memory: 'Memory', latency: 'Latency' }
 
 // The fitted rise per minute in the unit people see elsewhere: cpu_rate is shown as percent of a
-// core (as on the resource charts), memory in MB, latency in ms.
+// core (as on the resource charts), memory in MiB, latency in ms.
 function slopeText(signal: string | null | undefined, slope: number): string {
   const value = signal === 'cpu' ? slope * 100 : slope
-  const unit = signal === 'cpu' ? '% of a core' : signal === 'memory' ? 'MB' : signal === 'latency' ? 'ms' : ''
+  const unit = signal === 'cpu' ? '% of a core' : signal === 'memory' ? 'MiB' : signal === 'latency' ? 'ms' : ''
   const digits = Math.abs(value) < 10 ? 2 : 1
   return `${value.toFixed(digits)}${unit === '% of a core' ? '' : ' '}${unit}`.trim()
 }
@@ -67,7 +67,7 @@ const rows = computed<[string, string, boolean][]>(() => {
     ['Signal', has(p.signal) ? String(p.signal) : null, false],
     ['Early warning', has(p.early_warning) ? (p.early_warning === 1 ? `Yes${p.ew_signal ? `, ${SIGNAL_NAME[p.ew_signal] ?? p.ew_signal}` : ''}` : 'No') : null, false],
     ['Warm-up', has(p.warmup) ? (p.warmup === 1 ? 'Yes' : 'No') : null, false],
-    ['Memory', has(p.memory_mb) ? `${fixed(p.memory_mb, 1)} MB` : null, true],
+    ['Memory', has(p.memory_mb) ? `${fixed(p.memory_mb, 1)} MiB` : null, true],
     ['CPU rate', has(p.cpu_rate) ? fixed(p.cpu_rate) : null, true],
     ['Latency', has(p.latency_ms) ? `${fixed(p.latency_ms, 1)} ms` : null, true],
     ['Recent deployment', has(p.recent_deployment) ? (p.recent_deployment === true || p.recent_deployment === 1 ? 'Yes' : 'No') : null, false],
