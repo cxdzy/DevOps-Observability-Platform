@@ -32,7 +32,9 @@ const AnomalyChart = defineAsyncComponent({
 // screen needs. open is whether the incident is still open and action is its planned action; they
 // decide the Now and Next rows. chart false leaves the score chart out (the page shows it in its
 // details fold). minute is a minute selected elsewhere (a chart); pick reports a minute chosen here.
-const props = defineProps<{
+// Vue turns an omitted optional boolean prop into false, so chart defaults to true and open defaults
+// to undefined (unknown), which keeps the no-close-step rule below.
+const props = withDefaults(defineProps<{
   start: number
   job: string
   tier?: string | null
@@ -40,11 +42,14 @@ const props = defineProps<{
   readonly?: boolean
   data?: IncidentTimeline | null
   status?: 'loading' | 'missing' | 'failed' | 'ready'
-  open?: boolean
+  open?: boolean | undefined
   action?: string | null
   chart?: boolean
   minute?: number | null
-}>()
+}>(), {
+  chart: true,
+  open: undefined,
+})
 const emit = defineEmits<{ retry: [], pick: [minute: number] }>()
 const external = computed(() => props.status !== undefined)
 // The Exhibition path adds nothing to the steps except the rollback relabel.

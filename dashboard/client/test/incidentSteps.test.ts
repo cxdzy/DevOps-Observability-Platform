@@ -2,7 +2,7 @@
 // Run with: node --test test/incidentSteps.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { defaultChartSignal, displaySteps, durationCards, fittedRange, incidentFacts, incidentTitle, limitOnScale, markAlign, markHeights, memoryLimitMib, memoryRange, rollbackReason, signalSeries, verticalMarkLines } from '../src/lib/incident.ts'
+import { defaultChartSignal, displaySteps, durationCards, fittedRange, incidentFacts, incidentTitle, limitOnScale, markAlign, markHeights, memoryLimitMib, rollbackReason, signalSeries, verticalMarkLines } from '../src/lib/incident.ts'
 
 const MIN = 60000
 const T0 = Date.UTC(2026, 11, 8, 14, 0, 0)
@@ -131,16 +131,6 @@ test('memory limit needs a numeric limit on every container', () => {
   assert.equal(memoryLimitMib(null, 'x'), null)
 })
 
-test('memory range keeps at least 20 MiB and runs to the limit when there is one', () => {
-  const flat = memoryRange([83.1, 83.4, 83.9], null)
-  assert.ok(flat && flat.max - flat.min >= 20 && flat.min <= 83.1 && flat.max >= 83.9)
-  const wide = memoryRange([50, 150], null)
-  assert.ok(wide && wide.min <= 50 && wide.max >= 150)
-  const limited = memoryRange([80, 150], 512)
-  assert.ok(limited && limited.min === 0 && limited.max >= 512)
-  assert.equal(memoryRange([], 512), null)
-})
-
 test('two or more marks always alternate heights, however far apart', () => {
   assert.deepEqual(markHeights([T0, T0 + 2 * MIN]), [0, 1])
   assert.deepEqual(markHeights([T0, T0 + 20 * MIN]), [0, 1])
@@ -167,16 +157,61 @@ test('mark labels align inward at the edges of the incident window and marks out
   assert.deepEqual(lines.map(l => l.label.offset), [[0, 0], [0, -18]])
 })
 
-test('steps with a time are sorted; Asked stays before its action and Explanation is last', () => {
+test('steps with a time are sorted; Asked stays before its action, the warm-up follows it and Explanation is last', () => {
   const warmup = step('warmup', T0 + 5 * MIN, 'Warm-up', 'Scoring paused.')
   const approvedLate = step('action', T0 + 6 * MIN, 'Approved', 'Restarted. Back up 60 s later.', 'worked')
   const closedLate = step('incident_closed', T0 + 8 * MIN, 'Incident closed', '4 quiet minutes.')
   const rows = displaySteps([opened, approvedLate, warmup, closedLate, explained], base)
-  assert.deepEqual(rows.map(r => r.title), ['Incident opened', 'Warm-up', 'Asked on Telegram', 'Approved', 'Incident closed', 'Explanation written'])
+  assert.deepEqual(rows.map(r => r.title), ['Incident opened', 'Asked on Telegram', 'Approved', 'Warm-up', 'Incident closed', 'Explanation written'])
   const withRollback = displaySteps([opened, approvedLate, warmup, closedLate, explained, noRollback], base)
   assert.deepEqual(withRollback.slice(-2).map(r => r.title), ['Rollback not needed', 'Explanation written'])
   const open = displaySteps([opened, approvedLate, warmup], { ...base, open: true })
-  assert.deepEqual(open.map(r => r.title), ['Incident opened', 'Warm-up', 'Asked on Telegram', 'Approved', 'Back to normal'])
+  assert.deepEqual(open.map(r => r.title), ['Incident opened', 'Asked on Telegram', 'Approved', 'Warm-up', 'Back to normal'])
+})
+
+test('a warm-up always follows its action, within 5 minutes either side', () => {
+  const warmup = (min: number) => step('warmup', T0 + min * MIN, 'Warm-up', 'Scoring paused.')
+  const approvedAt6 = step('action', T0 + 6 * MIN, 'Approved', 'Restarted. Back up 60 s later.', 'worked')
+  const rows = displaySteps([flag, opened, warmup(5), approvedAt6], base)
+  assert.deepEqual(rows.map(r => r.title), ['First flagged minute', 'Incident opened', 'Asked on Telegram', 'Approved', 'Warm-up'])
+  const auto = step('action', T0 + 4 * MIN, 'Ran automatically', 'Restarted. Back up 60 s later.', 'worked')
+  const autoRows = displaySteps([opened, warmup(2), auto], base)
+  assert.deepEqual(autoRows.map(r => r.title), ['Incident opened', 'Ran automatically', 'Warm-up'])
+  const plainRows = displaySteps([opened, warmup(2), auto], { ...base, plain: true })
+  assert.deepEqual(plainRows.map(r => r.title), ['Incident opened', 'Ran automatically', 'Warm-up'])
+  // No matching action (too far away, or it did not run): the warm-up keeps its time position.
+  const far = step('action', T0 + 9 * MIN, 'Approved', 'x Back up 60 s later.', 'worked')
+  assert.deepEqual(displaySteps([opened, warmup(2), far], { ...base, plain: true }).map(r => r.title), ['Incident opened', 'Warm-up', 'Approved'])
+  const skipped = step('action', T0 + 3 * MIN, 'Skipped, cooldown', 'A restart had run recently.', 'not_run')
+  assert.deepEqual(displaySteps([opened, warmup(2), skipped], base).map(r => r.title), ['Incident opened', 'Warm-up', 'Skipped, cooldown'])
+  assert.deepEqual(displaySteps([opened, warmup(2), closed], base).map(r => r.title), ['Incident opened', 'Warm-up', 'Incident closed'])
+})
+
+test('the action detail says when the time was recorded, in normal mode only', () => {
+  const detailOf = (plain: boolean) => displaySteps([opened, approved], { ...base, plain }).find(r => r.kind === 'action')?.detail
+  assert.equal(detailOf(false), `${approved.detail} Time recorded when the action finished.`)
+  assert.equal(detailOf(true), approved.detail)
+  assert.equal(displaySteps([opened, closed], base).find(r => r.kind === 'incident_closed')?.detail, closed.detail)
+})
+
+test('warm-ups pair with actions in time order, first unused warm-up within 5 minutes', () => {
+  const w = (sec: number) => step('warmup', T0 + sec * 1000, 'Warm-up', 'Scoring paused.')
+  const act = (sec: number, title: string) => step('action', T0 + sec * 1000, title, 'Restarted. Back up 60 s later.', 'worked')
+  const a1 = act(0, 'Approved')
+  const a2 = act(240, 'Approved')
+  const rows = displaySteps([opened, a1, w(180), a2, w(270)], base)
+  assert.deepEqual(rows.map(r => r.title), ['Incident opened', 'Asked on Telegram', 'Approved', 'Warm-up', 'Approved', 'Warm-up'])
+  assert.deepEqual(rows.filter(r => r.kind === 'warmup').map(r => r.time), [T0 + 180000, T0 + 270000])
+  // The pairing does not depend on the order the steps arrive in.
+  const shuffled = displaySteps([opened, w(270), a2, w(180), a1], base)
+  const timesOf = (list: typeof rows) => list.filter(r => r.kind !== 'asked').map(r => r.time)
+  assert.deepEqual(timesOf(shuffled), timesOf(rows))
+})
+
+test('an action with no stored time gets no time note', () => {
+  const noTime = step('action', null, 'Approved', 'Restarted. Back up 60 s later.', 'worked')
+  const row = displaySteps([opened, noTime], base).find(r => r.kind === 'action')
+  assert.equal(row?.detail, 'Restarted. Back up 60 s later.')
 })
 
 test('the page title comes from the signal', () => {

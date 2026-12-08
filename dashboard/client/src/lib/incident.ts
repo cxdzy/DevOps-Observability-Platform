@@ -133,6 +133,10 @@ export const NOT_RECORDED = 'not recorded'
 // Action titles that mean someone was asked on Telegram. Skips and automatic runs never asked.
 const ASKED_TITLES = ['Approved', 'Rejected', 'Expired', 'Skipped, incident already closed']
 const ASKED_DETAIL = 'The time the question was sent is not stored, so no time is shown.'
+const ACTION_TIME_NOTE = 'Time recorded when the action finished.'
+// Same window as WARMUP_BEFORE_MS and WARMUP_AFTER_MS in the server's timeline.js.
+const WARMUP_MATCH_MS = 5 * 60000
+type Unit = { time: number | null, kind: string, family: string, rows: DisplayRow[] }
 const WAITING_DETAIL = 'The request is on Telegram. The result is stored when the action finishes, so a running action looks the same.'
 
 // Why a rollback was not needed, from the timeline's own tier and deployment fields.
@@ -163,8 +167,9 @@ function pastRow(step: TimelineStep, index: number, plain: boolean | undefined):
   }
 }
 
-// The steps of an incident as display rows, oldest first. Steps with a time are sorted by it (the server
-// sorts the warm-up by the action time, so its order is not always by time).
+// The steps of an incident as display rows, oldest first. Steps with a time are in time order, except a
+// warm-up comes directly after the action it pairs with (worked or failed, within 5 minutes, paired as
+// the server does). The action's stored time is when n8n finished, and normal mode adds a note saying so.
 // - rollback_not_run: hidden while the incident is open. Otherwise, when the rule did not apply (not
 //   a high tier, or no deployment) it reads "Rollback not needed" with the reason. It stays
 //   "Rollback not run" only when both conditions held and no rollback was recorded.
@@ -178,7 +183,7 @@ export function displaySteps(steps: TimelineStep[] | null | undefined, opts: Dis
   const list = Array.isArray(steps) ? steps : []
   const firstAction = list.findIndex(s => s.kind === 'action')
   // Each step becomes a unit of one or two rows. An "Asked on Telegram" row stays with its action.
-  const units: { time: number | null, kind: string, rows: DisplayRow[] }[] = []
+  const units: Unit[] = []
   list.forEach((step, i) => {
     if (step.kind === 'rollback_not_run') {
       if (opts.open) return
@@ -188,19 +193,43 @@ export function displaySteps(steps: TimelineStep[] | null | undefined, opts: Dis
         row.title = 'Rollback not needed'
         row.detail = `A rollback only follows a high-tier incident with a real CI deployment in the last 15 minutes. ${reason}`
       }
-      units.push({ time: null, kind: step.kind, rows: [row] })
+      units.push({ time: null, kind: step.kind, family: step.family, rows: [row] })
       return
     }
     const rows: DisplayRow[] = []
     if (!opts.plain && i === firstAction && ASKED_TITLES.includes(step.title)) {
       rows.push({ key: 'asked', kind: 'asked', time: null, timeText: NOT_RECORDED, title: 'Asked on Telegram', detail: ASKED_DETAIL, family: 'info', muted: false, state: 'past' })
     }
-    rows.push(pastRow(step, i, opts.plain))
-    units.push({ time: step.time, kind: step.kind, rows })
+    const row = pastRow(step, i, opts.plain)
+    // The action row is stored when n8n finishes, not when the action started. Plain mode skips this
+    // note because the exhibition card moves and clamps details that end with "Back up ...".
+    if (!opts.plain && step.kind === 'action' && step.time !== null) row.detail = `${row.detail} ${ACTION_TIME_NOTE}`
+    rows.push(row)
+    units.push({ time: step.time, kind: step.kind, family: step.family, rows })
   })
   // Steps with a time go in time order (the sort is stable). Steps without one keep their place at the
   // end: the rollback row just before "Explanation written", which is last.
-  const timed = units.filter(u => u.time !== null).sort((a, b) => (a.time as number) - (b.time as number))
+  const sorted = units.filter(u => u.time !== null).sort((a, b) => (a.time as number) - (b.time as number))
+  // Pair warm-ups with actions like the server: go through the actions that ran (worked or failed) in
+  // time order and give each the first unused warm-up (in start order) within 5 minutes either side.
+  const warmups = sorted.filter(u => u.kind === 'warmup')
+  const used = new Set<Unit>()
+  const pairs = new Map<Unit, Unit>()
+  for (const a of sorted) {
+    if (a.kind !== 'action' || (a.family !== 'worked' && a.family !== 'failed')) continue
+    const w = warmups.find(x => !used.has(x) && Math.abs((x.time as number) - (a.time as number)) <= WARMUP_MATCH_MS)
+    if (w) {
+      used.add(w)
+      pairs.set(a, w)
+    }
+  }
+  const timed: Unit[] = []
+  for (const u of sorted) {
+    if (used.has(u)) continue
+    timed.push(u)
+    const w = pairs.get(u)
+    if (w) timed.push(w)
+  }
   const untimed = units.filter(u => u.time === null)
   const ordered = [
     ...timed,
@@ -460,23 +489,6 @@ export function memoryLimitMib(projects: Pick<ProjectRow, 'key' | 'containers'>[
     total += c.limitBytes
   }
   return total / 1024 ** 2
-}
-
-export const MIN_MEMORY_SPAN = 20
-
-// The y range of the memory chart in MiB. With a limit the axis runs from 0 up to the limit, so the
-// headroom is honest. Without one it follows the data but never spans less than 20 MiB, so a small
-// change does not look like a spike. Returns null when there are no values.
-export function memoryRange(values: number[], limit: number | null): { min: number, max: number } | null {
-  const v = values.filter(x => Number.isFinite(x))
-  if (v.length === 0) return null
-  const lo = Math.min(...v)
-  const hi = Math.max(...v)
-  if (limit !== null && limit > 0) return { min: 0, max: Math.max(hi, limit) * 1.05 }
-  const span = Math.max(hi - lo, MIN_MEMORY_SPAN)
-  const middle = (hi + lo) / 2
-  const min = Math.max(0, middle - span / 2)
-  return { min, max: min + span }
 }
 
 // Vertical marks alternate between two heights (by index) whenever there are two or more, so their
