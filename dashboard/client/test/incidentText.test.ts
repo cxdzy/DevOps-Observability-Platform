@@ -85,7 +85,7 @@ test('outcome of an open incident', () => {
 
 test('outcome of a closed incident without an action', () => {
   const steps = [st('first_flag', 600000), st('incident_closed', 780000)]
-  assert.deepEqual(outcomeOf({ status: 'closed', action: 'notify' }, { steps }), { text: 'Back to normal in 3 min', tone: 'ok' })
+  assert.deepEqual(outcomeOf({ status: 'closed', action: 'notify' }, { steps }), { text: 'Incident closed after 3 min', tone: 'ok' })
   assert.deepEqual(outcomeOf({ status: 'closed', action: 'notify' }, null), { text: 'No data', tone: 'muted' })
   assert.deepEqual(outcomeOf({ status: 'closed', action: 'notify' }, { steps: [st('first_flag', 1)] }), { text: 'No data', tone: 'muted' })
 })

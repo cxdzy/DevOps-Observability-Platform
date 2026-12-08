@@ -72,7 +72,7 @@ const MINUTE_MS = 60000
 // - Open with a planned restart or rollback and no action yet: "Waiting for approval". The action
 //   row is written only when n8n has finished, so a running action cannot be told apart from one
 //   still waiting; the project with a model asks on Telegram before every action.
-// - Closed with no action: "Back to normal in N min", from the first flagged minute to the close.
+// - Closed with no action: "Incident closed after N min", from the first flagged minute to the close.
 // - Anything else: "Open" while open, otherwise "No data".
 export function outcomeOf(incident: Pick<Incident, 'status' | 'action'>, timeline: Pick<IncidentTimeline, 'steps'> | null): Outcome {
   const open = incident.status === 'open'
@@ -91,7 +91,7 @@ export function outcomeOf(incident: Pick<Incident, 'status' | 'action'>, timelin
   const first = steps.find(s => s.kind === 'first_flag' && s.time !== null)
   const closed = steps.find(s => s.kind === 'incident_closed' && s.time !== null)
   if (first && closed && (closed.time as number) >= (first.time as number)) {
-    return { text: `Back to normal in ${Math.round(((closed.time as number) - (first.time as number)) / MINUTE_MS)} min`, tone: 'ok' }
+    return { text: `Incident closed after ${Math.round(((closed.time as number) - (first.time as number)) / MINUTE_MS)} min`, tone: 'ok' }
   }
   return { text: 'No data', tone: 'muted' }
 }
