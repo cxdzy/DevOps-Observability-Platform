@@ -1,7 +1,7 @@
 // The shared explanation parser and the time helpers. Run with: node --test test/incidentText.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { agoText, gibFromBytes, mibFromBytes, mibValue, whenText } from '../src/lib/format.ts'
+import { agoText, clockTime, dateTimeText, shortDate, gibFromBytes, mibFromBytes, mibValue, whenText } from '../src/lib/format.ts'
 import { actionText, parseExplanation } from '../src/lib/incident.ts'
 
 // Five stored explanations (incident_explanation, 26 Nov to 4 Dec 2026), as the server returns them.
@@ -88,4 +88,11 @@ test('outcome of a closed incident without an action', () => {
   assert.deepEqual(outcomeOf({ status: 'closed', action: 'notify' }, { steps }), { text: 'Incident closed after 3 min', tone: 'ok' })
   assert.deepEqual(outcomeOf({ status: 'closed', action: 'notify' }, null), { text: 'No data', tone: 'muted' })
   assert.deepEqual(outcomeOf({ status: 'closed', action: 'notify' }, { steps: [st('first_flag', 1)] }), { text: 'No data', tone: 'muted' })
+})
+
+test('dateTimeText reads like the Overview: short date, year, time', () => {
+  const ms = new Date(2026, 11, 4, 15, 5, 0).getTime()
+  assert.equal(dateTimeText(ms), 'Dec 04 2026, 15:05')
+  assert.equal(shortDate(ms), 'Dec 04')
+  assert.equal(clockTime(new Date(2026, 11, 4, 0, 7, 0).getTime()), '00:07')
 })

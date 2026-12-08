@@ -198,11 +198,13 @@ export interface ContainersSummary {
 export function containersSummary(nodes: NodeInfo[] | null | undefined, services: ServicesInfo | null | undefined): ContainersSummary {
   if (!Array.isArray(nodes)) return { total: null, lines: [] }
   const expected = services && !services.unknown && Array.isArray(services.expected) ? services.expected.length : null
-  const counted = nodes.filter(n => n.up === true && typeof n.containers === 'number')
-  const total = counted.length ? counted.reduce((sum, n) => sum + (n.containers as number), 0) : null
+  const counted = nodes.filter(n => n.up === true)
+  const total = counted.length ? counted.reduce((sum, n) => sum + (typeof n.containers === 'number' ? n.containers : 0), 0) : null
   const lines = nodes.map((n) => {
-    if (n.up !== true || typeof n.containers !== 'number') return { text: `${n.displayName}: no data`, noData: true }
-    const text = n.key === 'main' && expected !== null ? `${n.displayName}: ${n.containers} of ${expected} expected` : `${n.displayName}: ${n.containers} running`
+    if (n.up !== true) return { text: `${n.displayName}: no data`, noData: true }
+    // A server that answers with no container count is running zero containers, not missing data.
+    const c = typeof n.containers === 'number' ? n.containers : 0
+    const text = n.key === 'main' && expected !== null ? `${n.displayName}: ${c} of ${expected} expected` : `${n.displayName}: ${c} running`
     return { text, noData: false }
   })
   return { total, lines }

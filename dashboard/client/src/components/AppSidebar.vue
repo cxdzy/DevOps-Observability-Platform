@@ -305,7 +305,7 @@ onUnmounted(hideTip)
       v-if="overview"
       :href="overview.link?.href ?? '#overview'"
       class="flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium whitespace-nowrap no-underline pointer-coarse:min-h-11 max-sm:min-h-11"
-      :class="[STATUS_CLASS[overview.tone], rail && 'md:size-10 md:min-h-0 md:justify-center md:p-0 md:pointer-coarse:size-11']"
+      :class="[STATUS_CLASS[overview.tone], current === 'overview' && 'max-md:hidden', rail && 'md:size-10 md:min-h-0 md:justify-center md:p-0 md:pointer-coarse:size-11']"
       :aria-label="rail ? `Status: ${overview.chip}. ${overview.reason}` : undefined"
       :title="overview.reason"
       @mouseenter="tipHover($event, `Status: ${overview.chip}`)"

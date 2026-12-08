@@ -163,7 +163,8 @@ function pastRow(step: TimelineStep, index: number, plain: boolean | undefined):
   }
 }
 
-// The steps of an incident as display rows, oldest first (the server's order).
+// The steps of an incident as display rows, oldest first. Steps with a time are sorted by it (the server
+// sorts the warm-up by the action time, so its order is not always by time).
 // - rollback_not_run: hidden while the incident is open. Otherwise, when the rule did not apply (not
 //   a high tier, or no deployment) it reads "Rollback not needed" with the reason. It stays
 //   "Rollback not run" only when both conditions held and no rollback was recorded.
@@ -175,8 +176,9 @@ function pastRow(step: TimelineStep, index: number, plain: boolean | undefined):
 // - A past step with no stored time shows "not recorded"; a time is never made up.
 export function displaySteps(steps: TimelineStep[] | null | undefined, opts: DisplayOptions): DisplayRow[] {
   const list = Array.isArray(steps) ? steps : []
-  const rows: DisplayRow[] = []
   const firstAction = list.findIndex(s => s.kind === 'action')
+  // Each step becomes a unit of one or two rows. An "Asked on Telegram" row stays with its action.
+  const units: { time: number | null, kind: string, rows: DisplayRow[] }[] = []
   list.forEach((step, i) => {
     if (step.kind === 'rollback_not_run') {
       if (opts.open) return
@@ -186,14 +188,27 @@ export function displaySteps(steps: TimelineStep[] | null | undefined, opts: Dis
         row.title = 'Rollback not needed'
         row.detail = `A rollback only follows a high-tier incident with a real CI deployment in the last 15 minutes. ${reason}`
       }
-      rows.push(row)
+      units.push({ time: null, kind: step.kind, rows: [row] })
       return
     }
+    const rows: DisplayRow[] = []
     if (!opts.plain && i === firstAction && ASKED_TITLES.includes(step.title)) {
       rows.push({ key: 'asked', kind: 'asked', time: null, timeText: NOT_RECORDED, title: 'Asked on Telegram', detail: ASKED_DETAIL, family: 'info', muted: false, state: 'past' })
     }
     rows.push(pastRow(step, i, opts.plain))
+    units.push({ time: step.time, kind: step.kind, rows })
   })
+  // Steps with a time go in time order (the sort is stable). Steps without one keep their place at the
+  // end: the rollback row just before "Explanation written", which is last.
+  const timed = units.filter(u => u.time !== null).sort((a, b) => (a.time as number) - (b.time as number))
+  const untimed = units.filter(u => u.time === null)
+  const ordered = [
+    ...timed,
+    ...untimed.filter(u => u.kind !== 'rollback_not_run' && u.kind !== 'explanation'),
+    ...untimed.filter(u => u.kind === 'rollback_not_run'),
+    ...untimed.filter(u => u.kind === 'explanation'),
+  ]
+  const rows = ordered.flatMap(u => u.rows)
   if (opts.plain || !opts.open) return rows
 
   const planned = opts.action === 'restart' || opts.action === 'rollback'
@@ -312,6 +327,126 @@ export function incidentFacts(incident: Incident, timeline: IncidentTimeline | n
   ]
 }
 
+
+// The page title from the incident's signal and job: "Latency spike on sample-service".
+export function incidentTitle(signal: string | null | undefined, job: string | null | undefined): string {
+  const kind = signalOf(signal)
+  const head = kind === 'latency' ? 'Latency spike' : kind === 'memory' ? 'Memory rise' : kind === 'cpu' ? 'CPU spike' : 'Incident'
+  return job ? `${head} on ${job}` : kind ? head : 'Incident'
+}
+
+// ---- The signal chart ----
+
+export type ChartSignal = 'latency' | 'memory' | 'cpu'
+export const CHART_SIGNALS: ChartSignal[] = ['latency', 'memory', 'cpu']
+
+// The signal a chart shows first: the incident's own signal, or memory when it is unknown.
+export function defaultChartSignal(value: string | null | undefined): ChartSignal {
+  return signalOf(value) ?? 'memory'
+}
+
+export const CHART_SIGNAL_INFO: Record<ChartSignal, { tab: string, title: string, axis: string, unit: string, minSpan: number }> = {
+  latency: { tab: 'Latency', title: 'Latency around the incident, ms', axis: 'Latency, ms', unit: 'ms', minSpan: 50 },
+  memory: { tab: 'Memory', title: 'Memory around the incident, MiB', axis: 'Memory, MiB used', unit: 'MiB', minSpan: 20 },
+  cpu: { tab: 'CPU', title: 'CPU around the incident, % of one core', axis: 'CPU, % of one core', unit: '%', minSpan: 10 },
+}
+
+export interface SignalPoint {
+  time: number
+  value: number
+  tier: string
+  flagged: boolean
+}
+
+// The minutes of the window that have a value for one signal. CPU is the share of one core in percent
+// (cpu_rate times 100, as in MetricChart). A minute with no value is left out.
+export function signalSeries(points: AnomalyPoint[] | null | undefined, signal: ChartSignal): SignalPoint[] {
+  const out: SignalPoint[] = []
+  for (const p of points ?? []) {
+    const raw = signal === 'latency' ? p.latency_ms : signal === 'memory' ? p.memory_mb : p.cpu_rate
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) continue
+    const flagged = p.is_anomaly === 1 && p.warmup !== 1
+    out.push({ time: p.time, value: signal === 'cpu' ? raw * 100 : raw, tier: flagged ? toTier(p.tier) : 'none', flagged })
+  }
+  return out
+}
+
+// A round step (1, 2, 5 times a power of ten) at least as large as raw.
+function niceStep(raw: number): number {
+  const power = 10 ** Math.floor(Math.log10(raw))
+  const f = raw / power
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * power
+}
+
+// A y axis fitted to the data. The span is never below minSpan, the axis never goes below 0, and the
+// min, max and interval are all multiples of one round step, so the top label is a round number.
+export function fittedRange(values: number[], minSpan: number): { min: number, max: number, interval: number } | null {
+  const v = values.filter(x => Number.isFinite(x))
+  if (v.length === 0) return null
+  const lo = Math.min(...v)
+  const hi = Math.max(...v)
+  const span = Math.max((hi - lo) * 1.2, minSpan)
+  const middle = (hi + lo) / 2
+  const interval = niceStep(span / 4)
+  const min = Math.max(0, Math.floor((middle - span / 2) / interval) * interval)
+  let max = Math.ceil(Math.max(middle + span / 2, min + span) / interval - 1e-9) * interval
+  if (max <= min) max = min + interval
+  return { min, max, interval }
+}
+
+// The memory limit line is drawn only when it is within twice the peak of the window. Otherwise it
+// would flatten the line, so it is left out and a note says where it is.
+export function limitOnScale(limit: number | null | undefined, peak: number | null): boolean {
+  return typeof limit === 'number' && limit > 0 && peak !== null && limit <= peak * 2
+}
+
+export interface VerticalMark {
+  time: number
+  text: string
+}
+
+// The label alignment of a mark: marks in the right 15% of the x range align right and marks in the
+// left 15% align left, so a label is never clipped at the edge of the chart.
+export function markAlign(time: number, range?: { from: number, to: number }): 'left' | 'center' | 'right' {
+  if (!range || !(range.to > range.from)) return 'center'
+  const share = (time - range.from) / (range.to - range.from)
+  return share > 0.85 ? 'right' : share < 0.15 ? 'left' : 'center'
+}
+
+// The vertical marks (first flag, action) as ECharts markLine entries. The label sits at the top end of the
+// line, horizontal, on a solid background. With two or more marks the labels alternate between two heights,
+// so they never overlap. When a range is given, marks outside it are dropped and edge labels are aligned
+// inward. The range is the incident window, so it does not change when another signal is shown.
+export function verticalMarkLines(
+  allMarks: VerticalMark[],
+  colors: { ink: string, panel: string, line: string },
+  givenHeights: number[] = [],
+  font = 'monospace',
+  range?: { from: number, to: number },
+): object[] {
+  const marks = range ? allMarks.filter(m => m.time >= range.from && m.time <= range.to) : allMarks
+  const heights = givenHeights.length ? givenHeights : markHeights(marks.map(m => m.time))
+  return marks.map((m, i) => ({
+    xAxis: m.time,
+    lineStyle: { color: colors.ink, type: 'solid', width: 1 },
+    label: {
+      show: true,
+      formatter: m.text,
+      position: 'end',
+      align: markAlign(m.time, range),
+      offset: [0, (heights[i] ?? 0) === 1 ? -18 : 0],
+      color: colors.ink,
+      backgroundColor: colors.panel,
+      borderColor: colors.line,
+      borderWidth: 1,
+      borderRadius: 3,
+      padding: [2, 5],
+      fontFamily: font,
+      fontSize: 11,
+    },
+  }))
+}
+
 // ---- The memory chart ----
 
 // The memory limit of a project in MiB: the sum of its containers' limits, only when every
@@ -344,11 +479,8 @@ export function memoryRange(values: number[], limit: number | null): { min: numb
   return { min, max: min + span }
 }
 
-// Vertical marks sit at two heights when they are close together, so their labels never overlap.
-export function markHeights(times: number[], closeMs = 6 * MINUTE_MS): number[] {
-  const heights: number[] = []
-  times.forEach((t, i) => {
-    heights.push(i > 0 && Math.abs(times[i - 1] - t) < closeMs ? 1 - heights[i - 1] : 0)
-  })
-  return heights
+// Vertical marks alternate between two heights (by index) whenever there are two or more, so their
+// labels never overlap, whatever the screen width.
+export function markHeights(times: number[]): number[] {
+  return times.map((_, i) => i % 2)
 }

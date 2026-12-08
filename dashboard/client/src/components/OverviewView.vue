@@ -248,13 +248,13 @@ const bigNumber = 'mt-2 font-mono text-[28px] font-medium tracking-[-0.02em]'
     InfluxDB did not answer. Scores, incidents and activity may be out of date.
   </p>
 
-  <div class="grid grid-cols-[repeat(auto-fit,minmax(min(170px,100%),1fr))] gap-4">
+  <div class="grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-4">
     <template v-if="loading">
-      <Skeleton v-for="n in 4" :key="n" class="h-[132px] rounded-xl" />
+      <Skeleton v-for="n in 4" :key="n" class="h-[132px] rounded-xl" :class="n === 1 ? 'col-span-2 lg:col-span-1' : n === 4 ? 'col-span-2 sm:col-span-1' : ''" />
     </template>
 
     <template v-else>
-      <section aria-label="Status" :class="card">
+      <section aria-label="Status" :class="[card, 'col-span-2 lg:col-span-1']">
         <div class="text-[13px] text-muted-foreground">Status</div>
         <div class="mt-2.5 flex items-center gap-2 text-[22px] font-semibold tracking-[-0.02em]" :class="TONE_TEXT[status.tone]">
           <OverviewStatusIcon :tone="status.tone" class="size-4" />{{ status.headline }}
@@ -292,7 +292,7 @@ const bigNumber = 'mt-2 font-mono text-[28px] font-medium tracking-[-0.02em]'
         <p v-else class="mt-2.5 text-[13px] text-muted-foreground">No data. Retrying in 30 s.</p>
       </section>
 
-      <section aria-label="Containers running" :class="card">
+      <section aria-label="Containers running" :class="[card, 'col-span-2 sm:col-span-1']">
         <div class="text-[13px] text-muted-foreground">Containers running</div>
         <template v-if="containersInfo.total !== null">
           <div :class="bigNumber">{{ containersInfo.total }}</div>

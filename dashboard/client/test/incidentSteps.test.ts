@@ -2,7 +2,7 @@
 // Run with: node --test test/incidentSteps.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { displaySteps, durationCards, incidentFacts, markHeights, memoryLimitMib, memoryRange, rollbackReason } from '../src/lib/incident.ts'
+import { defaultChartSignal, displaySteps, durationCards, fittedRange, incidentFacts, incidentTitle, limitOnScale, markAlign, markHeights, memoryLimitMib, memoryRange, rollbackReason, signalSeries, verticalMarkLines } from '../src/lib/incident.ts'
 
 const MIN = 60000
 const T0 = Date.UTC(2026, 11, 8, 14, 0, 0)
@@ -23,13 +23,13 @@ const base = { open: false, tier: 'medium', deployment: false, action: 'restart'
 test('a closed medium incident gets the Asked step before the action and a relabelled rollback', () => {
   const rows = displaySteps([warn, flag, opened, approved, closed, explained, noRollback], base)
   assert.deepEqual(rows.map(r => r.title), [
-    'Early warning', 'First flagged minute', 'Incident opened', 'Asked on Telegram', 'Approved', 'Incident closed', 'Explanation written', 'Rollback not needed',
+    'Early warning', 'First flagged minute', 'Incident opened', 'Asked on Telegram', 'Approved', 'Incident closed', 'Rollback not needed', 'Explanation written',
   ])
   const asked = rows.find(r => r.kind === 'asked')
   assert.equal(asked?.timeText, 'not recorded')
   assert.equal(asked?.time, null)
   assert.equal(rows.find(r => r.kind === 'explanation')?.timeText, 'not recorded')
-  assert.match(rows.at(-1)?.detail ?? '', /The incident was medium tier\. There was no real deployment/)
+  assert.match(rows.find(r => r.kind === 'rollback_not_run')?.detail ?? '', /The incident was medium tier\. There was no real deployment/)
   assert.ok(rows.every(r => r.state === 'past'))
   assert.match(rows[0].timeText, /^\d\d:\d\d$/)
 })
@@ -86,7 +86,7 @@ test('an unknown tier does not count as not high tier', () => {
 
 test('plain mode only relabels the rollback step', () => {
   const rows = displaySteps([flag, opened, approved, closed, explained, noRollback], { ...base, plain: true })
-  assert.deepEqual(rows.map(r => r.title), ['First flagged minute', 'Incident opened', 'Approved', 'Incident closed', 'Explanation written', 'Rollback not needed'])
+  assert.deepEqual(rows.map(r => r.title), ['First flagged minute', 'Incident opened', 'Approved', 'Incident closed', 'Rollback not needed', 'Explanation written'])
   assert.equal(rows.find(r => r.kind === 'explanation')?.timeText, '')
   assert.equal(displaySteps([flag, opened, noRollback], { open: true, tier: 'high', deployment: true, action: 'rollback', plain: true }).length, 2)
 })
@@ -141,8 +141,97 @@ test('memory range keeps at least 20 MiB and runs to the limit when there is one
   assert.equal(memoryRange([], 512), null)
 })
 
-test('close marks alternate heights', () => {
+test('two or more marks always alternate heights, however far apart', () => {
   assert.deepEqual(markHeights([T0, T0 + 2 * MIN]), [0, 1])
-  assert.deepEqual(markHeights([T0, T0 + 20 * MIN]), [0, 0])
+  assert.deepEqual(markHeights([T0, T0 + 20 * MIN]), [0, 1])
+  assert.deepEqual(markHeights([T0, T0 + MIN, T0 + 2 * MIN]), [0, 1, 0])
   assert.deepEqual(markHeights([T0]), [0])
+  assert.deepEqual(markHeights([]), [])
+})
+
+test('mark labels align inward at the edges of the incident window and marks outside it are dropped', () => {
+  const range = { from: T0, to: T0 + 100 * MIN }
+  assert.equal(markAlign(T0 + 5 * MIN, range), 'left')
+  assert.equal(markAlign(T0 + 50 * MIN, range), 'center')
+  assert.equal(markAlign(T0 + 90 * MIN, range), 'right')
+  assert.equal(markAlign(T0 + 90 * MIN), 'center')
+  const colors = { ink: '#000', panel: '#fff', line: '#ccc' }
+  const lines = verticalMarkLines([
+    { time: T0 - MIN, text: 'Before' },
+    { time: T0 + 5 * MIN, text: 'First flag' },
+    { time: T0 + 90 * MIN, text: 'Restart' },
+    { time: T0 + 200 * MIN, text: 'After' },
+  ], colors, [], 'monospace', range) as { label: { formatter: string, align: string, offset: number[] } }[]
+  assert.deepEqual(lines.map(l => l.label.formatter), ['First flag', 'Restart'])
+  assert.deepEqual(lines.map(l => l.label.align), ['left', 'right'])
+  assert.deepEqual(lines.map(l => l.label.offset), [[0, 0], [0, -18]])
+})
+
+test('steps with a time are sorted; Asked stays before its action and Explanation is last', () => {
+  const warmup = step('warmup', T0 + 5 * MIN, 'Warm-up', 'Scoring paused.')
+  const approvedLate = step('action', T0 + 6 * MIN, 'Approved', 'Restarted. Back up 60 s later.', 'worked')
+  const closedLate = step('incident_closed', T0 + 8 * MIN, 'Incident closed', '4 quiet minutes.')
+  const rows = displaySteps([opened, approvedLate, warmup, closedLate, explained], base)
+  assert.deepEqual(rows.map(r => r.title), ['Incident opened', 'Warm-up', 'Asked on Telegram', 'Approved', 'Incident closed', 'Explanation written'])
+  const withRollback = displaySteps([opened, approvedLate, warmup, closedLate, explained, noRollback], base)
+  assert.deepEqual(withRollback.slice(-2).map(r => r.title), ['Rollback not needed', 'Explanation written'])
+  const open = displaySteps([opened, approvedLate, warmup], { ...base, open: true })
+  assert.deepEqual(open.map(r => r.title), ['Incident opened', 'Warm-up', 'Asked on Telegram', 'Approved', 'Back to normal'])
+})
+
+test('the page title comes from the signal', () => {
+  assert.equal(incidentTitle('latency', 'sample-service'), 'Latency spike on sample-service')
+  assert.equal(incidentTitle('memory', 'sample-service'), 'Memory rise on sample-service')
+  assert.equal(incidentTitle('cpu', 'x'), 'CPU spike on x')
+  assert.equal(incidentTitle(null, 'x'), 'Incident on x')
+  assert.equal(incidentTitle('latency', null), 'Latency spike')
+  assert.equal(incidentTitle(null, null), 'Incident')
+})
+
+test('chart signal, series and fitted axis', () => {
+  assert.equal(defaultChartSignal('latency'), 'latency')
+  assert.equal(defaultChartSignal('cpu_rate'), 'cpu')
+  assert.equal(defaultChartSignal(null), 'memory')
+  const pts = [
+    { time: T0, latency_ms: 10, memory_mb: 83, cpu_rate: 0.25, is_anomaly: 0, tier: null },
+    { time: T0 + MIN, latency_ms: null, memory_mb: 84, cpu_rate: 0.5, is_anomaly: 1, tier: 'medium', warmup: 0 },
+    { time: T0 + 2 * MIN, latency_ms: 700, memory_mb: null, cpu_rate: null, is_anomaly: 1, tier: 'high', warmup: 1 },
+  ] as never
+  assert.deepEqual(signalSeries(pts, 'cpu').map(p => p.value), [25, 50])
+  assert.deepEqual(signalSeries(pts, 'latency').map(p => p.flagged), [false, false])
+  assert.deepEqual(signalSeries(pts, 'cpu').map(p => p.flagged), [false, true])
+  assert.equal(signalSeries(pts, 'memory').length, 2)
+  const odd = [{ time: T0, latency_ms: 700, is_anomaly: 1, tier: 'weird', warmup: 0 }, { time: T0 + MIN, latency_ms: 700, is_anomaly: 1, tier: null, warmup: 0 }] as never
+  assert.deepEqual(signalSeries(odd, 'latency').map(p => p.tier), ['none', 'none'])
+  assert.equal(signalSeries([{ time: T0, latency_ms: null }] as never, 'latency').length, 0)
+  const flat = fittedRange([83.1, 83.4, 83.9], 20)
+  assert.ok(flat && flat.max - flat.min >= 20 && flat.min <= 83.1 && flat.max >= 83.9)
+  const zero = fittedRange([1, 2], 50)
+  assert.ok(zero && zero.min === 0 && zero.max - zero.min >= 50)
+  for (const [vals, span] of [[[83.1, 538], 20], [[10, 700], 50], [[3, 8], 10], [[0.2, 0.4], 50]] as const) {
+    const r = fittedRange([...vals], span)
+    assert.ok(r && r.min >= 0 && r.min <= vals[0] && r.max >= vals[1] && r.max - r.min >= span, String(vals))
+    assert.equal(r.min % r.interval, 0)
+    assert.ok(Math.abs(r.max / r.interval - Math.round(r.max / r.interval)) < 1e-9)
+  }
+  assert.equal(fittedRange([], 20), null)
+})
+
+test('the memory limit shows only within twice the peak', () => {
+  assert.equal(limitOnScale(512, 83), false)
+  assert.equal(limitOnScale(512, 300), true)
+  assert.equal(limitOnScale(512, 256), true)
+  assert.equal(limitOnScale(null, 300), false)
+  assert.equal(limitOnScale(512, null), false)
+})
+
+test('vertical marks carry a visible label with a background', () => {
+  const lines = verticalMarkLines([{ time: T0, text: 'First flag' }, { time: T0 + MIN, text: 'Restart' }], { ink: '#000', panel: '#fff', line: '#ccc' }, [0, 1]) as { xAxis: number, label: Record<string, unknown> }[]
+  assert.equal(lines.length, 2)
+  assert.equal(lines[0].label.show, true)
+  assert.equal(lines[0].label.formatter, 'First flag')
+  assert.equal(lines[0].label.position, 'end')
+  assert.equal(lines[0].label.backgroundColor, '#fff')
+  assert.deepEqual(lines[0].label.offset, [0, 0])
+  assert.deepEqual(lines[1].label.offset, [0, -18])
 })

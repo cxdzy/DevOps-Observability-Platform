@@ -7,9 +7,9 @@ import IncidentTimelineList from '@/components/IncidentTimeline.vue'
 import TierBadge from '@/components/TierBadge.vue'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/composables/useApi'
-import { clockTime, localDateTime, NO_DATA } from '@/lib/format'
+import { clockTime, dateTimeText, NO_DATA } from '@/lib/format'
 import { sourceLine } from '@/lib/latestIncident'
-import { actionText, durationCards, explanationFallback, incidentFacts, outcomeOf, parseExplanation, STATUS_STYLE } from '@/lib/incident'
+import { actionText, incidentTitle, durationCards, explanationFallback, incidentFacts, outcomeOf, parseExplanation, STATUS_STYLE } from '@/lib/incident'
 
 // ECharts stays out of the main chunk, as for the other charts.
 const lazy = (loader: () => Promise<unknown>) => defineAsyncComponent({
@@ -20,7 +20,7 @@ const lazy = (loader: () => Promise<unknown>) => defineAsyncComponent({
   timeout: 30000,
 })
 const AnomalyChart = lazy(() => import('@/components/AnomalyChart.vue'))
-const IncidentMemoryChart = lazy(() => import('@/components/IncidentMemoryChart.vue'))
+const IncidentSignalChart = lazy(() => import('@/components/IncidentSignalChart.vue'))
 
 const props = defineProps<{ incident: Incident | null }>()
 
@@ -133,8 +133,8 @@ const label = 'text-xs font-medium text-muted-foreground'
             <span class="rounded-md px-1.5 py-px text-xs font-semibold" :class="STATUS_CLASS[incident.status]">{{ STATUS_STYLE[incident.status].label }}</span>
             <span v-if="outcome" class="rounded-md px-1.5 py-px text-xs font-medium" :class="OUTCOME_CLASS[outcome.tone]">{{ outcome.text }}</span>
           </div>
-          <h2 class="mt-2 text-xl font-semibold tracking-[-0.01em]">Incident at <span class="font-mono">{{ clockTime(incident.start) }}</span></h2>
-          <p class="font-mono text-xs text-muted-foreground">{{ localDateTime(incident.start) }}</p>
+          <h2 class="mt-2 text-xl font-semibold tracking-[-0.01em]">{{ incidentTitle(incident.signal, incident.job) }}</h2>
+          <p class="font-mono text-xs text-muted-foreground">{{ dateTimeText(incident.start) }}</p>
           <p class="text-xs text-muted-foreground">Project <span class="font-mono">{{ incident.job ?? NO_DATA }}</span></p>
         </div>
         <button
@@ -184,8 +184,11 @@ const label = 'text-xs font-medium text-muted-foreground'
       </section>
 
       <!-- Details fold -->
-      <details class="rounded-xl border border-border" @toggle="onToggle">
-        <summary class="flex min-h-11 cursor-pointer items-center px-4 text-[13px] font-medium">Show details</summary>
+      <details class="group rounded-xl border border-border" @toggle="onToggle">
+        <summary class="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xl px-4 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
+          <svg class="size-4 shrink-0 transition-transform group-open:rotate-90" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3l5 5-5 5" /></svg>
+          Show details
+        </summary>
         <div class="flex flex-col gap-4 border-t border-border p-4">
           <dl class="grid grid-cols-2 gap-2 lg:grid-cols-4">
             <div class="rounded-[10px] bg-chip px-3 py-2.5">
@@ -248,7 +251,7 @@ const label = 'text-xs font-medium text-muted-foreground'
         </div>
         <div class="min-w-0 rounded-xl border border-border p-4">
           <Skeleton v-if="status === 'loading'" class="h-[260px] w-full rounded-lg bg-chip" />
-          <IncidentMemoryChart v-else-if="timeline" :timeline="timeline" :minute="minute" />
+          <IncidentSignalChart v-else-if="timeline" :timeline="timeline" :minute="minute" :signal="incident.signal" />
           <p v-else class="text-[13px] text-muted-foreground">{{ status === 'failed' ? 'The chart could not be loaded.' : NO_DATA }}</p>
         </div>
       </div>

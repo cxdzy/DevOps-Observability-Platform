@@ -5,11 +5,16 @@ export function localDateTime(ms: number | null | undefined): string {
 }
 
 export function clockTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 }
 
 export function shortDate(ms: number): string {
-  return new Date(ms).toLocaleDateString([], { day: '2-digit', month: 'short' })
+  return new Date(ms).toLocaleDateString('en-US', { day: '2-digit', month: 'short' })
+}
+
+// A date with its year and time, for example "Dec 04 2026, 15:05".
+export function dateTimeText(ms: number): string {
+  return `${shortDate(ms)} ${new Date(ms).getFullYear()}, ${clockTime(ms)}`
 }
 
 export function fixed(value: number | null | undefined, digits = 3): string {

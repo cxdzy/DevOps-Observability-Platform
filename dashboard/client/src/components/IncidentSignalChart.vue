@@ -4,23 +4,31 @@ import { LineChart, ScatterChart } from 'echarts/charts'
 import { GridComponent, MarkLineComponent, MarkPointComponent, TooltipComponent } from 'echarts/components'
 import { use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import VChart from 'vue-echarts'
 import { api } from '@/composables/useApi'
 import { MONO, useChartTheme } from '@/lib/chartTheme'
 import { clockTime, localDateTime } from '@/lib/format'
-import { markHeights, memoryLimitMib, memoryRange } from '@/lib/incident'
-import { FLAG_TIERS, TIER_SHAPE, TIER_STYLE, toTier } from '@/lib/tier'
+import { CHART_SIGNAL_INFO, CHART_SIGNALS, defaultChartSignal, fittedRange, limitOnScale, memoryLimitMib, signalSeries, verticalMarkLines } from '@/lib/incident'
+import type { ChartSignal } from '@/lib/incident'
+import { FLAG_TIERS, TIER_SHAPE, TIER_STYLE } from '@/lib/tier'
 
 use([LineChart, ScatterChart, GridComponent, TooltipComponent, MarkLineComponent, MarkPointComponent, CanvasRenderer])
 
-// Memory (memory_mb, already in MiB) of the scored minutes around one incident. The limit comes from
-// /api/projects: the project whose key is the incident's job.
+// One signal of the scored minutes around one incident: latency in ms, memory in MiB (memory_mb is
+// already MiB) or CPU as percent of one core. It opens on the incident's own signal. The memory limit
+// comes from /api/projects: the project whose key is the incident's job.
 const props = defineProps<{
   timeline: IncidentTimeline
   // A minute selected in the timeline, drawn as a thin solid line.
   minute?: number | null
+  // The incident's own signal (latency, memory, cpu), or null when unknown.
+  signal?: string | null
 }>()
+
+const shown = ref<ChartSignal>(defaultChartSignal(props.signal))
+watch(() => [props.timeline.start, props.timeline.job, props.signal], () => { shown.value = defaultChartSignal(props.signal) })
+const info = computed(() => CHART_SIGNAL_INFO[shown.value])
 
 const { palette, fontReady } = useChartTheme()
 
@@ -39,18 +47,25 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => controller.abort())
 
-const series = computed(() => props.timeline.points
-  .filter(p => typeof p.memory_mb === 'number' && Number.isFinite(p.memory_mb))
-  .map(p => ({ time: p.time, value: p.memory_mb as number, tier: p.is_anomaly === 1 && p.warmup !== 1 ? toTier(p.tier) : 'none' as const })))
+const series = computed(() => signalSeries(props.timeline.points, shown.value))
 
+// Memory points are always read for the limit check, whatever signal is shown.
+const memoryPeak = computed(() => {
+  const v = signalSeries(props.timeline.points, 'memory').map(p => p.value)
+  return v.length ? Math.max(...v) : null
+})
+const limitShown = computed(() => shown.value === 'memory' && typeof limit.value === 'number' && limitOnScale(limit.value, memoryPeak.value))
 const limitText = computed(() => {
   const v = limit.value
   return typeof v === 'number' ? `Limit ${Number.isInteger(v) ? v : v.toFixed(1)} MiB` : null
 })
 
 const noteText = computed(() => {
+  if (shown.value !== 'memory') return ''
   if (limitFailed.value) return 'The memory limit could not be loaded.'
-  return limit.value === null ? 'No memory limit set' : ''
+  if (limit.value === null) return 'No memory limit set'
+  if (typeof limit.value === 'number' && !limitShown.value && series.value.length) return `${limitText.value}, off the scale`
+  return ''
 })
 
 // The first flagged minute and the action that ran, with the words drawn next to each mark.
@@ -65,12 +80,12 @@ const marks = computed<Mark[]>(() => {
   return out.sort((a, b) => a.time - b.time)
 })
 
-const range = computed(() => memoryRange(series.value.map(p => p.value), typeof limit.value === 'number' ? limit.value : null))
+const range = computed(() => fittedRange(series.value.map(p => p.value), info.value.minSpan))
 
 function tooltip(params: unknown): string {
   const list = Array.isArray(params) ? params : [params]
   const first = list[0] as { value?: [number, number] } | undefined
-  return first?.value ? `${localDateTime(first.value[0])}<br>Memory: ${first.value[1].toFixed(1)} MiB` : ''
+  return first?.value ? `${localDateTime(first.value[0])}<br>${info.value.tab}: ${first.value[1].toFixed(1)} ${info.value.unit}` : ''
 }
 
 const option = computed(() => {
@@ -80,35 +95,22 @@ const option = computed(() => {
   const pts = series.value
   if (!r || pts.length === 0) return {}
   const axisText = { color: c.faint, fontFamily: MONO, fontSize: 11 }
-  const xMin = pts[0].time
-  const xMax = pts[pts.length - 1].time > xMin ? pts[pts.length - 1].time : xMin + 60000
-  const span = r.max - r.min
-  const heights = markHeights(marks.value.map(m => m.time))
+  // The x range is the incident window, not the shown signal's points, so switching tabs never moves the marks.
+  const { from, to } = props.timeline
+  const windowKnown = Number.isFinite(from) && Number.isFinite(to) && to > from
+  const xMin = windowKnown ? from : pts[0].time
+  const xMax = windowKnown ? to : (pts[pts.length - 1].time > xMin ? pts[pts.length - 1].time : xMin + 60000)
+  const font = MONO
 
-  const lines: object[] = marks.value.map(m => ({ xAxis: m.time, lineStyle: { color: c.ink, type: 'solid', width: 1 } }))
+  const lines: object[] = verticalMarkLines(marks.value, c, [], font, { from: xMin, to: xMax })
   if (props.minute != null) lines.push({ xAxis: props.minute, lineStyle: { color: c.primary, type: 'solid', width: 2 } })
-  if (typeof limit.value === 'number') {
+  if (limitShown.value && typeof limit.value === 'number') {
     lines.push({
       yAxis: limit.value,
       lineStyle: { color: c.red, type: 'dashed', width: 1.5 },
       label: { show: true, formatter: limitText.value ?? '', position: 'insideStartTop', color: c.muted, fontFamily: MONO, fontSize: 11 },
     })
   }
-
-  // Labels are horizontal text near the x axis. Marks close together use two heights, and a mark in
-  // the right part of the chart writes its label to the left, so nothing runs off the edge.
-  const points = marks.value.map((m, i) => ({
-    coord: [m.time, r.min + span * (0.07 + 0.13 * heights[i])],
-    symbol: 'none',
-    label: {
-      show: true,
-      formatter: m.text,
-      position: m.time > xMin + (xMax - xMin) * 0.6 ? 'left' : 'right',
-      color: c.ink,
-      fontFamily: MONO,
-      fontSize: 11,
-    },
-  }))
 
   // Flagged minutes use their tier's shape as well as its colour.
   const flagged = FLAG_TIERS.map(tier => ({
@@ -117,13 +119,13 @@ const option = computed(() => {
     symbol: TIER_STYLE[tier].symbol,
     symbolSize: 10,
     itemStyle: { color: c.tiers[tier] },
-    data: pts.filter(p => p.tier === tier).map(p => [p.time, p.value]),
+    data: pts.filter(p => p.flagged && p.tier === tier).map(p => [p.time, p.value]),
     z: 3,
   })).filter(s => s.data.length > 0)
 
   return {
     animation: false,
-    grid: { left: 56, right: 20, top: 40, bottom: 32 },
+    grid: { left: 56, right: 20, top: 48, bottom: 32 },
     tooltip: {
       trigger: 'axis',
       formatter: tooltip,
@@ -144,41 +146,67 @@ const option = computed(() => {
     },
     yAxis: {
       type: 'value',
-      name: 'Memory, MiB used',
+      name: info.value.axis,
       nameLocation: 'end',
       nameTextStyle: { color: c.muted, fontSize: 12, align: 'left' },
       min: r.min,
       max: r.max,
+      interval: r.interval,
       axisLine: { show: false },
       splitLine: { lineStyle: { color: c.grid, type: [3, 4] } },
-      axisLabel: { ...axisText, formatter: (v: number) => String(Math.round(v)) },
+      axisLabel: { ...axisText, formatter: (v: number) => String(Math.round(v * 10) / 10) },
     },
     series: [
       {
-        name: 'Memory',
+        name: info.value.tab,
         type: 'line',
         data: pts.map(p => [p.time, p.value]),
         showSymbol: false,
         lineStyle: { width: 1.75, color: c.chartline },
         itemStyle: { color: c.chartline },
         markLine: { silent: true, symbol: 'none', animation: false, label: { show: false }, data: lines },
-        markPoint: { silent: true, animation: false, data: points },
       },
       ...flagged,
     ],
   }
 })
 
-const flaggedTiers = computed(() => FLAG_TIERS.filter(t => series.value.some(p => p.tier === t)))
+const flaggedTiers = computed(() => FLAG_TIERS.filter(t => series.value.some(p => p.flagged && p.tier === t)))
 const describe = computed(() => {
   const n = series.value.length
-  return n === 0 ? 'Memory around the incident, no data' : `Memory around the incident in MiB, ${n} minutes${limitText.value ? `, ${limitText.value.toLowerCase()}` : ''}`
+  const what = info.value.title.replace(' around the incident', ' around the incident in')
+  return n === 0 ? `${info.value.tab} around the incident, no data` : `${what}, ${n} minutes${limitShown.value && limitText.value ? `, ${limitText.value.toLowerCase()}` : ''}`
 })
+
+function onKey(event: KeyboardEvent) {
+  const i = CHART_SIGNALS.indexOf(shown.value)
+  const next = event.key === 'ArrowRight' ? i + 1 : event.key === 'ArrowLeft' ? i - 1 : null
+  if (next === null) return
+  event.preventDefault()
+  shown.value = CHART_SIGNALS[(next + CHART_SIGNALS.length) % CHART_SIGNALS.length]
+}
 </script>
 
 <template>
-  <section aria-label="Memory chart" class="flex min-w-0 flex-col gap-2">
-    <h3 class="text-[13px] font-semibold">Memory around the incident, MiB</h3>
+  <section aria-label="Signal chart" class="flex min-w-0 flex-col gap-2">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h3 class="text-[13px] font-semibold">{{ info.title }}</h3>
+      <div role="tablist" aria-label="Signal shown" class="inline-flex overflow-hidden rounded-lg border border-border" @keydown="onKey">
+        <button
+          v-for="s in CHART_SIGNALS"
+          :key="s"
+          type="button"
+          role="tab"
+          :aria-selected="shown === s"
+          :tabindex="shown === s ? 0 : -1"
+          class="inline-flex min-w-11 items-center justify-center px-3 text-xs font-medium focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary pointer-coarse:min-h-11 max-sm:min-h-11"
+          :class="shown === s ? 'bg-foreground text-background' : 'text-foreground hover:bg-chip'"
+          @click="shown = s"
+        >
+          {{ CHART_SIGNAL_INFO[s].tab }}
+        </button>
+      </div>
+    </div>
     <p v-if="series.length === 0" class="rounded-lg bg-chip px-3 py-6 text-center text-[13px] text-muted-foreground">No data</p>
     <template v-else>
       <div class="h-[260px] w-full" role="img" :aria-label="describe">

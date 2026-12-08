@@ -136,7 +136,7 @@ export interface ProjectCardData {
   rollback: { title: string, text: string, ready: boolean | null, mode: string }
   links: { incidents: string | null, pipeline: string }
   // Text for the compact card, in MiB. line is "142 / 512 MiB", or "142 MiB" when no limit is set.
-  compact: { memoryLine: string, memoryNote: string, hasScore: boolean }
+  compact: { memoryLine: string, memoryNote: string, hasScore: boolean, noLimit: boolean }
 }
 
 export interface CardContext {
@@ -215,7 +215,7 @@ export function projectCardData(p: ProjectRow, ctx: CardContext): ProjectCardDat
     lastDeployEmpty: 'none detected yet',
     rollback: { title: ROLLBACK_TITLE[rb?.mode] ?? 'Rollback', text: sentence(rb?.text || 'No data'), ready: rb?.ready ?? null, mode: rb?.mode ?? '' },
     links: { incidents: watched ? '#incidents' : null, pipeline: `#pipeline?project=${key}` },
-    compact: { ...compact, hasScore: watched },
+    compact: { ...compact, hasScore: watched, noLimit: limitTotal === null },
   }
 }
 

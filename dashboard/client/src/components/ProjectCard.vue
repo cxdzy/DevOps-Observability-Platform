@@ -61,17 +61,17 @@ const link = 'inline-flex items-center rounded text-xs underline underline-offse
         :aria-label="`${data.name} in Projects`"
         class="min-w-0 rounded font-mono text-[13px] font-medium underline underline-offset-3 hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:inline-flex pointer-coarse:items-center max-sm:min-h-11 max-sm:inline-flex max-sm:items-center [overflow-wrap:anywhere]"
       >{{ data.name }}</a>
-      <span class="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">on {{ data.server }}</span>
-      <span class="ml-auto flex flex-wrap items-center gap-2">
+      <span class="min-w-24 flex-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">on {{ data.server }}</span>
+      <span class="ml-auto flex shrink-0 flex-wrap items-center gap-2">
         <span class="rounded-md bg-chip px-2 py-px text-xs font-medium text-chipfg">{{ data.modelLabel }}</span>
         <span class="rounded-full px-2.5 py-0.5 text-xs font-semibold" :class="STATUS_CLASS[data.status] ?? STATUS_CLASS.no_data">{{ data.statusText }}</span>
       </span>
     </header>
 
-    <dl class="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border px-4 py-3" :class="data.compact.hasScore ? 'sm:grid-cols-3' : 'sm:grid-cols-2'">
+    <dl class="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border px-4 py-3" :class="data.compact.hasScore ? 'sm:grid-cols-[1.3fr_1fr_1fr]' : 'sm:grid-cols-[1.3fr_1fr]'">
       <div class="min-w-0">
         <dt :class="dt">Memory</dt>
-        <dd :class="[dd, data.compact.memoryLine === 'No data' ? 'text-sm text-muted-foreground' : '']">{{ data.compact.memoryLine }}</dd>
+        <dd :class="[dd, 'whitespace-nowrap', data.compact.memoryLine === 'No data' ? 'text-sm text-muted-foreground' : '']">{{ data.compact.memoryLine }}</dd>
         <span v-if="data.figures.memory.percent !== null" class="mt-1 block h-1.5 overflow-hidden rounded-full bg-track" role="img" :aria-label="barLabel(data.figures.memory.percent)">
           <span class="block h-1.5 rounded-full" :class="barClass(data.figures.memory.percent)" :style="{ width: `${Math.max(2, Math.min(100, data.figures.memory.percent))}%` }" />
         </span>
@@ -80,7 +80,8 @@ const link = 'inline-flex items-center rounded text-xs underline underline-offse
       <div class="min-w-0">
         <dt :class="dt">Forecast</dt>
         <dd class="mt-1 text-[13px]">
-          <ForecastChip v-if="data.forecast" kind="memory" :item="data.forecast" />
+          <span v-if="data.compact.noLimit" class="text-[13px] text-muted-foreground">No forecast without a limit</span>
+          <ForecastChip v-else-if="data.forecast" kind="memory" :item="data.forecast" />
           <span v-else class="text-sm text-muted-foreground">No data</span>
         </dd>
       </div>
