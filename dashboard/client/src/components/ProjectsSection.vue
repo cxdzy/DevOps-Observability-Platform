@@ -53,7 +53,7 @@ const note = 'rounded-xl border border-border p-4 text-[13px] text-muted-foregro
     <template v-else>
       <p v-if="failed" class="text-xs text-muted-foreground" role="status">Could not refresh. Showing the last loaded values.</p>
       <p v-if="projects.length === 0" :class="note" role="status">{{ EMPTY_TEXT }}</p>
-      <div v-if="projects.length > 0" class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+      <div v-if="projects.length > 0" class="grid grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
         <ProjectCard v-for="p in projects" :key="p.key" :data="p" />
       </div>
     </template>

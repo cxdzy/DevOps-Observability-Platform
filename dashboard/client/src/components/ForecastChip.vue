@@ -80,7 +80,9 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   failed?: boolean
   detail?: boolean
-}>(), { loading: false, failed: false, detail: false })
+  // One line only: the words are cut with an ellipsis instead of wrapping (compact cards).
+  nowrap?: boolean
+}>(), { loading: false, failed: false, detail: false, nowrap: false })
 
 const state = computed<ForecastState | null>(() => props.item?.state ?? null)
 const text = computed(() => {
@@ -107,7 +109,7 @@ const classes = computed(() => {
 
 <template>
   <span v-if="loading" class="inline-block h-6 w-40 animate-pulse rounded-full bg-chip motion-reduce:animate-none" aria-label="Loading the forecast" role="status" />
-  <span v-else class="inline-flex min-w-0 flex-col gap-0.5">
+  <span v-else class="inline-flex min-w-0 max-w-full flex-col gap-0.5">
     <span
       class="inline-flex w-fit max-w-full items-start gap-1.5 rounded-2xl px-2.5 py-1 text-xs font-medium ring-1"
       :class="classes"
@@ -130,7 +132,7 @@ const classes = computed(() => {
         </template>
         <path v-else d="M6 12h12" />
       </svg>
-      <span class="min-w-0 [overflow-wrap:anywhere]">{{ text }}</span>
+      <span class="min-w-0" :class="nowrap ? 'truncate whitespace-nowrap' : '[overflow-wrap:anywhere]'" :title="nowrap ? text : undefined">{{ text }}</span>
     </span>
     <span v-if="detailText" class="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{{ detailText }}</span>
   </span>

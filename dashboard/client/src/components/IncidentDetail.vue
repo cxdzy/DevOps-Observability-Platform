@@ -8,6 +8,7 @@ import TierBadge from '@/components/TierBadge.vue'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/composables/useApi'
 import { clockTime, dateTimeText, NO_DATA } from '@/lib/format'
+import { expandedAttr, foldLabel } from '@/lib/fold'
 import { sourceLine } from '@/lib/latestIncident'
 import { actionText, incidentTitle, durationCards, explanationFallback, incidentFacts, outcomeOf, parseExplanation, STATUS_STYLE } from '@/lib/incident'
 
@@ -81,6 +82,8 @@ async function load(silent = false) {
   }
 }
 const fullLoad = () => load()
+// The page head owns the one Refresh button; it reloads the timeline through this.
+defineExpose({ reload: fullLoad, status })
 // Watch the primitives separately: a new array on every poll would reload the timeline each time.
 watch([() => props.incident?.start, () => props.incident?.job], fullLoad, { immediate: true })
 // Each poll gives a new incident object. An incident that is not closed may have new steps, and a
@@ -137,14 +140,6 @@ const label = 'text-xs font-medium text-muted-foreground'
           <p class="font-mono text-xs text-muted-foreground">{{ dateTimeText(incident.start) }}</p>
           <p class="text-xs text-muted-foreground">Project <span class="font-mono">{{ incident.job ?? NO_DATA }}</span></p>
         </div>
-        <button
-          type="button"
-          class="inline-flex min-h-11 items-center rounded-lg border border-border px-4 text-[13px] font-medium text-foreground hover:bg-chip"
-          :disabled="status === 'loading'"
-          @click="fullLoad"
-        >
-          Refresh
-        </button>
       </div>
 
       <!-- Explanation -->
@@ -185,9 +180,12 @@ const label = 'text-xs font-medium text-muted-foreground'
 
       <!-- Details fold -->
       <details class="group rounded-xl border border-border" @toggle="onToggle">
-        <summary class="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xl px-4 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
-          <svg class="size-4 shrink-0 transition-transform group-open:rotate-90" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3l5 5-5 5" /></svg>
-          Show details
+        <summary
+          class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-4 text-[13px] font-medium hover:bg-chip focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden"
+          :aria-expanded="expandedAttr(detailsOpen)"
+        >
+          {{ foldLabel(detailsOpen, 'details') }}
+          <svg class="size-4 shrink-0 transition-transform motion-reduce:transition-none" :class="detailsOpen ? 'rotate-180' : ''" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6l5 5 5-5" /></svg>
         </summary>
         <div class="flex flex-col gap-4 border-t border-border p-4">
           <dl class="grid grid-cols-2 gap-2 lg:grid-cols-4">
